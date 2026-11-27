@@ -198,6 +198,75 @@ namespace VideoExporter::webpanel
 			return out;
 		}
 
+		static std::string StatusToJson(const RecorderStatusSnapshot& s)
+		{
+			std::string out = "{";
+			out += "\"phase\":" + util::JString(PhaseName(s.phase));
+			out += ",\"recording\":" + util::JBool(s.recording);
+			out += ",\"busy\":" + util::JBool(s.busy);
+			out += ",\"capturedFrames\":" + util::JUInt(s.capturedFrames);
+			out += ",\"encodedFrames\":" + util::JUInt(s.encodedFrames);
+			out += ",\"targetFrames\":" + util::JUInt(s.targetFrames);
+			out += ",\"fps\":" + util::JNum(s.fps);
+			out += ",\"elapsedSec\":" + util::JNum(s.elapsedSec);
+			out += ",\"progress\":" + util::JNum(s.progress);
+			out += ",\"ringOverflowStalls\":" + util::JUInt(s.ringOverflowStalls);
+			out += ",\"phaseMessage\":" + util::JString(s.phaseMessage);
+			out += ",\"lastOutputPath\":" + util::JString(s.lastOutputPath);
+			out += ",\"lastError\":" + util::JString(s.lastError);
+			out += "}";
+			return out;
+		}
+
+		static std::string ServicesToJson(const ScreenshotStatusSnapshot& ss,
+			const ClockStatusSnapshot& clk, const AudioStatusSnapshot& aud, const FfmpegProbeResult& ff)
+		{
+			std::string out = "{";
+			out += "\"screenshot\":{";
+			out += "\"available\":" + util::JBool(ss.available);
+			out += ",\"runtimeReady\":" + util::JBool(ss.runtimeReady);
+			out += ",\"cameraAvailable\":" + util::JBool(ss.cameraAvailable);
+			out += ",\"greenScreenDetected\":" + util::JBool(ss.greenScreenDetected);
+			out += ",\"maxDimension\":" + util::JUInt(ss.maxDimension);
+			out += ",\"windowWidth\":" + util::JUInt(ss.windowWidth);
+			out += ",\"windowHeight\":" + util::JUInt(ss.windowHeight);
+			out += "}";
+			out += ",\"clock\":{";
+			out += "\"available\":" + util::JBool(clk.available);
+			out += ",\"playbackState\":" + util::JUInt(clk.playbackState);
+			out += ",\"runMode\":" + util::JUInt(clk.runMode);
+			out += ",\"currentTimeSeconds\":" + util::JNum(clk.currentTimeSeconds);
+			out += ",\"timelineDurationSeconds\":" + util::JNum(clk.timelineDurationSeconds);
+			out += ",\"hasAudio\":" + util::JBool(clk.hasAudio);
+			out += ",\"trackTitle\":" + util::JString(clk.trackTitle);
+			out += ",\"audioFilePath\":" + util::JString(clk.audioFilePath);
+			out += ",\"activeAudioEffectId\":" + util::JString(clk.activeAudioEffectId);
+			out += "}";
+			out += ",\"audio\":{";
+			out += "\"available\":" + util::JBool(aud.available);
+			out += ",\"activePresetId\":" + util::JString(aud.activePresetId);
+			out += "}";
+			out += ",\"ffmpeg\":" + FfmpegProbeToJson(ff);
+			out += "}";
+			return out;
+		}
+
+		static std::string BuildRecorderStateFieldsJson(VideoRecorder& recorder, const RecorderStatusSnapshot& status)
+		{
+			const RecorderConfig cfg = recorder.GetConfig();
+			const FfmpegProbeResult ff = recorder.GetFfmpegProbe();
+			ScreenshotStatusSnapshot ss{};
+			ClockStatusSnapshot clk{};
+			AudioStatusSnapshot aud{};
+			recorder.QueryLiveServices(ss, clk, aud);
+
+			std::string out;
+			out += "\"config\":" + ConfigToJson(cfg);
+			out += ",\"status\":" + StatusToJson(status);
+			out += ",\"services\":" + ServicesToJson(ss, clk, aud, ff);
+			return out;
+		}
+
 	private:
 		struct CmdResult
 		{
@@ -560,26 +629,6 @@ namespace VideoExporter::webpanel
 			return "{\"theme\":" + util::JNum(theme) + ",\"uiScale\":" + util::JNum(uiScale) + "}";
 		}
 
-		static std::string StatusToJson(const RecorderStatusSnapshot& s)
-		{
-			std::string out = "{";
-			out += "\"phase\":" + util::JString(PhaseName(s.phase));
-			out += ",\"recording\":" + util::JBool(s.recording);
-			out += ",\"busy\":" + util::JBool(s.busy);
-			out += ",\"capturedFrames\":" + util::JUInt(s.capturedFrames);
-			out += ",\"encodedFrames\":" + util::JUInt(s.encodedFrames);
-			out += ",\"targetFrames\":" + util::JUInt(s.targetFrames);
-			out += ",\"fps\":" + util::JNum(s.fps);
-			out += ",\"elapsedSec\":" + util::JNum(s.elapsedSec);
-			out += ",\"progress\":" + util::JNum(s.progress);
-			out += ",\"ringOverflowStalls\":" + util::JUInt(s.ringOverflowStalls);
-			out += ",\"phaseMessage\":" + util::JString(s.phaseMessage);
-			out += ",\"lastOutputPath\":" + util::JString(s.lastOutputPath);
-			out += ",\"lastError\":" + util::JString(s.lastError);
-			out += "}";
-			return out;
-		}
-
 		std::string BuildFullStateJson()
 		{
 			return BuildFullStateJsonWithStatus(recorder_.GetStatus());
@@ -587,43 +636,8 @@ namespace VideoExporter::webpanel
 
 		std::string BuildFullStateJsonWithStatus(const RecorderStatusSnapshot& status)
 		{
-			const RecorderConfig cfg = recorder_.GetConfig();
-			const FfmpegProbeResult ff = recorder_.GetFfmpegProbe();
-			ScreenshotStatusSnapshot ss{};
-			ClockStatusSnapshot clk{};
-			AudioStatusSnapshot aud{};
-			recorder_.QueryLiveServices(ss, clk, aud);
-
 			std::string out = "{";
-			out += "\"config\":" + ConfigToJson(cfg);
-			out += ",\"status\":" + StatusToJson(status);
-			out += ",\"services\":{";
-			out += "\"screenshot\":{";
-			out += "\"available\":" + util::JBool(ss.available);
-			out += ",\"runtimeReady\":" + util::JBool(ss.runtimeReady);
-			out += ",\"cameraAvailable\":" + util::JBool(ss.cameraAvailable);
-			out += ",\"greenScreenDetected\":" + util::JBool(ss.greenScreenDetected);
-			out += ",\"maxDimension\":" + util::JUInt(ss.maxDimension);
-			out += ",\"windowWidth\":" + util::JUInt(ss.windowWidth);
-			out += ",\"windowHeight\":" + util::JUInt(ss.windowHeight);
-			out += "}";
-			out += ",\"clock\":{";
-			out += "\"available\":" + util::JBool(clk.available);
-			out += ",\"playbackState\":" + util::JUInt(clk.playbackState);
-			out += ",\"runMode\":" + util::JUInt(clk.runMode);
-			out += ",\"currentTimeSeconds\":" + util::JNum(clk.currentTimeSeconds);
-			out += ",\"timelineDurationSeconds\":" + util::JNum(clk.timelineDurationSeconds);
-			out += ",\"hasAudio\":" + util::JBool(clk.hasAudio);
-			out += ",\"trackTitle\":" + util::JString(clk.trackTitle);
-			out += ",\"audioFilePath\":" + util::JString(clk.audioFilePath);
-			out += ",\"activeAudioEffectId\":" + util::JString(clk.activeAudioEffectId);
-			out += "}";
-			out += ",\"audio\":{";
-			out += "\"available\":" + util::JBool(aud.available);
-			out += ",\"activePresetId\":" + util::JString(aud.activePresetId);
-			out += "}";
-			out += ",\"ffmpeg\":" + FfmpegProbeToJson(ff);
-			out += "}";
+			out += BuildRecorderStateFieldsJson(recorder_, status);
 			out += ",\"appearance\":" + BuildAppearanceJson();
 			out += "}";
 			return out;

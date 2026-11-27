@@ -14,6 +14,7 @@
 #include "../include/GakuWebPanel.h"
 
 #include "CommonUtils.hpp"
+#include "VideoAutoTools.hpp"
 #include "VideoExporterWebPanel.hpp"
 #include "VideoRecorder.hpp"
 
@@ -101,6 +102,7 @@ namespace
 
 		std::unique_ptr<VideoExporter::VideoRecorder> recorder;
 		std::unique_ptr<VideoExporter::webpanel::Bridge> bridge;
+		std::unique_ptr<VideoExporter::autotools::Adapter> autoTools;
 	};
 
 	void WriteLog(PluginContext* ctx, GakuLogLevel level, const std::string& msg)
@@ -679,6 +681,16 @@ namespace
 		webHooks.pluginVersion = "0.1.0";
 
 		ctx->bridge = std::make_unique<VideoExporter::webpanel::Bridge>(*ctx->recorder, std::move(webHooks));
+		ctx->autoTools = std::make_unique<VideoExporter::autotools::Adapter>(
+			ctx->host,
+			*ctx->recorder,
+			[rawCtx](GakuLogLevel level, const std::string& msg) { WriteLog(rawCtx, level, msg); },
+			[rawCtx]() {
+				if (rawCtx->mainThread.enqueue)
+				{
+					rawCtx->mainThread.enqueue(rawCtx->mainThread.context, &MainThreadWakeTask, rawCtx);
+				}
+			});
 
 		const GakuWebPanelServiceV1 webService{
 			GAKU_WEB_PANEL_VERSION,
@@ -741,12 +753,20 @@ namespace
 		QueryClockLazy(ctx, clk);
 		QueryAudioLazy(ctx, aud);
 		EnsureRenderFrameRegistered(ctx);
+		if (ctx->autoTools)
+		{
+			ctx->autoTools->TryConnect();
+		}
 	}
 
 	void OnTick(void* pluginState, float /*deltaTime*/)
 	{
 		auto* ctx = static_cast<PluginContext*>(pluginState);
 		if (!ctx || !ctx->recorder) return;
+		if (ctx->autoTools)
+		{
+			ctx->autoTools->OnTick();
+		}
 		ctx->recorder->OnTick();
 	}
 
@@ -754,6 +774,10 @@ namespace
 	{
 		auto* ctx = static_cast<PluginContext*>(pluginState);
 		if (!ctx) return;
+		if (ctx->autoTools)
+		{
+			ctx->autoTools->Shutdown();
+		}
 		if (ctx->renderFrameRegistered && ctx->renderFrame.unregisterObserver)
 		{
 			ctx->renderFrame.unregisterObserver(ctx->renderFrame.context);

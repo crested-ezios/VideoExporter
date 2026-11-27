@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include "../include/GakuAudio.h"
+#include "../include/GakuAutoToolsRegistry.h"
 #include "../include/GakuMotionClock.h"
 #include "../include/GakuPaths.h"
 #include "../include/GakuPlugin.h"
@@ -16,6 +17,7 @@
 #include "../src/Config.hpp"
 #include "../src/FfmpegPipeline.hpp"
 #include "../src/GkJsonLite.hpp"
+#include "../src/VideoAutoTools.hpp"
 #include "../src/VideoExporterWebPanel.hpp"
 #include "../src/VideoRecorder.hpp"
 
@@ -1845,6 +1847,316 @@ namespace
 			EXPECT(mockClk.notifyCount == 3);
 		}
 	}
+
+	void TestAutoToolsRegistryAdapter()
+	{
+		struct RegisteredToolEntry
+		{
+			std::string ownerPluginId;
+			std::string name;
+			std::string description;
+			std::string inputSchemaJson;
+			uint32_t executionThread{0};
+			GakuAutoToolsInvokeFn invoke{nullptr};
+			void* userData{nullptr};
+		};
+
+		struct MockAutoToolsRegistry
+		{
+			bool available{false};
+			std::vector<RegisteredToolEntry> tools;
+			std::vector<std::string> unregisteredOwners;
+			uint32_t registerCalls{0};
+			uint32_t unregisterOwnerCalls{0};
+
+			GakuAutoToolsRegistryV1 Table()
+			{
+				GakuAutoToolsRegistryV1 reg{};
+				reg.abiVersion = GAKU_AUTOTOOLS_REGISTRY_VERSION;
+				reg.structSize = sizeof(reg);
+				reg.context = this;
+				reg.registerTool = [](void* ctx, const GakuAutoToolsToolDescV1* desc) -> GakuStatus {
+					auto* self = static_cast<MockAutoToolsRegistry*>(ctx);
+					if (!self || !desc || desc->abiVersion != GAKU_AUTOTOOLS_REGISTRY_VERSION ||
+						desc->structSize < sizeof(GakuAutoToolsToolDescV1) ||
+						!desc->ownerPluginId || !desc->name || !desc->invoke)
+					{
+						return GAKU_E_INVALID_ARGUMENT;
+					}
+					++self->registerCalls;
+					for (auto& existing : self->tools)
+					{
+						if (existing.name == desc->name)
+						{
+							existing.ownerPluginId = desc->ownerPluginId;
+							existing.description = desc->description ? desc->description : "";
+							existing.inputSchemaJson = desc->inputSchemaJson ? desc->inputSchemaJson : "{}";
+							existing.executionThread = desc->executionThread;
+							existing.invoke = desc->invoke;
+							existing.userData = desc->userData;
+							return GAKU_OK;
+						}
+					}
+					RegisteredToolEntry entry;
+					entry.ownerPluginId = desc->ownerPluginId;
+					entry.name = desc->name;
+					entry.description = desc->description ? desc->description : "";
+					entry.inputSchemaJson = desc->inputSchemaJson ? desc->inputSchemaJson : "{}";
+					entry.executionThread = desc->executionThread;
+					entry.invoke = desc->invoke;
+					entry.userData = desc->userData;
+					self->tools.push_back(std::move(entry));
+					return GAKU_OK;
+				};
+				reg.unregisterTool = [](void* ctx, const char* name) -> GakuStatus {
+					auto* self = static_cast<MockAutoToolsRegistry*>(ctx);
+					if (!self || !name) return GAKU_E_INVALID_ARGUMENT;
+					std::erase_if(self->tools, [&](const RegisteredToolEntry& t) { return t.name == name; });
+					return GAKU_OK;
+				};
+				reg.unregisterOwner = [](void* ctx, const char* ownerPluginId) -> GakuStatus {
+					auto* self = static_cast<MockAutoToolsRegistry*>(ctx);
+					if (!self || !ownerPluginId) return GAKU_E_INVALID_ARGUMENT;
+					++self->unregisterOwnerCalls;
+					self->unregisteredOwners.emplace_back(ownerPluginId);
+					std::erase_if(self->tools, [&](const RegisteredToolEntry& t) { return t.ownerPluginId == ownerPluginId; });
+					return GAKU_OK;
+				};
+				return reg;
+			}
+
+			const RegisteredToolEntry* FindTool(const std::string& name) const
+			{
+				for (const auto& t : tools)
+				{
+					if (t.name == name) return &t;
+				}
+				return nullptr;
+			}
+		};
+
+		auto invokeTool = [](const RegisteredToolEntry& tool, const std::string& args) -> std::string {
+			uint32_t needed = 0;
+			char tinyBuf[8]{};
+			const GakuStatus st1 = tool.invoke(tool.userData, args.c_str(), sizeof(tinyBuf), tinyBuf, &needed);
+			EXPECT(st1 == GAKU_E_SIZE);
+			EXPECT(needed > sizeof(tinyBuf));
+			std::string buf(needed, '\0');
+			uint32_t needed2 = 0;
+			const GakuStatus st2 = tool.invoke(tool.userData, args.c_str(), needed, buf.data(), &needed2);
+			EXPECT(st2 == GAKU_OK);
+			EXPECT(needed2 == needed);
+			const size_t nul = buf.find('\0');
+			return (nul == std::string::npos) ? buf : buf.substr(0, nul);
+		};
+
+		TempDirGuard tmp(L"ve_autotools");
+		const auto probe = VideoExporter::FfmpegPipeline::Probe("");
+		EXPECT(probe.available);
+
+		// 1. Direct Adapter test: lazy retry on OnTick, schema/tool checks, status, start/stop, clean unregister.
+		{
+			MockScreenshotState mockSs;
+			MockAutoToolsRegistry mockReg;
+
+			VideoExporter::ServiceHostCallbacks hostCb;
+			hostCb.queryScreenshot = [&](GakuScreenshotServiceV1& out) { out = mockSs.Service(); return true; };
+			hostCb.queryClock = [](GakuMotionClockServiceV1&) { return false; };
+
+			VideoExporter::VideoRecorder rec(hostCb);
+			rec.InitializePaths(tmp.dir / L"cfg_at.json", VideoExporter::util::WideToUtf8(tmp.dir.wstring()));
+
+			GakuHostApi host{};
+			host.abiVersion = GAKU_ABI_VERSION;
+			host.structSize = sizeof(host);
+			host.hostContext = &mockReg;
+			host.queryService = [](void* ctx, const char* name, uint32_t reqVer, uint32_t outSize, void* out) -> GakuStatus {
+				auto* mr = static_cast<MockAutoToolsRegistry*>(ctx);
+				if (std::string(name) == GAKU_SERVICE_AUTOTOOLS_REGISTRY)
+				{
+					if (!mr->available) return GAKU_E_UNAVAILABLE;
+					if (reqVer != GAKU_AUTOTOOLS_REGISTRY_VERSION) return GAKU_E_VERSION;
+					if (outSize < sizeof(GakuAutoToolsRegistryV1)) return GAKU_E_SIZE;
+					*static_cast<GakuAutoToolsRegistryV1*>(out) = mr->Table();
+					return GAKU_OK;
+				}
+				return GAKU_E_UNAVAILABLE;
+			};
+
+			VideoExporter::autotools::Adapter adapter(host, rec);
+			// Absent during onRuntimeReady: no error, not connected.
+			adapter.TryConnect();
+			EXPECT(!adapter.IsConnected());
+			EXPECT(mockReg.tools.empty());
+
+			// Register registry later and retry lazily on OnTick.
+			mockReg.available = true;
+			adapter.OnTick();
+			EXPECT(adapter.IsConnected());
+			EXPECT(mockReg.tools.size() == 3);
+			EXPECT(mockReg.registerCalls == 3);
+
+			const auto* statusTool = mockReg.FindTool("video.status");
+			const auto* startTool = mockReg.FindTool("video.start");
+			const auto* stopTool = mockReg.FindTool("video.stop");
+			EXPECT(statusTool != nullptr);
+			EXPECT(startTool != nullptr);
+			EXPECT(stopTool != nullptr);
+			if (statusTool && startTool && stopTool)
+			{
+				EXPECT(statusTool->ownerPluginId == "videoexporter");
+				EXPECT(startTool->ownerPluginId == "videoexporter");
+				EXPECT(stopTool->ownerPluginId == "videoexporter");
+				EXPECT(statusTool->executionThread == GAKU_AUTOTOOLS_THREAD_ANY);
+				EXPECT(startTool->executionThread == GAKU_AUTOTOOLS_THREAD_ANY);
+				EXPECT(stopTool->executionThread == GAKU_AUTOTOOLS_THREAD_ANY);
+
+				// Validate inputSchemaJson is valid JSON object for all tools.
+				for (const auto* t : {statusTool, startTool, stopTool})
+				{
+					GakuMotion::jsonlite::Value schema;
+					std::string err;
+					EXPECT(GakuMotion::jsonlite::ParseText(t->inputSchemaJson, schema, err));
+					EXPECT(schema.IsObject());
+				}
+
+				// video.status output
+				const std::string statusResp = invokeTool(*statusTool, "{}");
+				GakuMotion::jsonlite::Value stJson;
+				std::string err;
+				EXPECT(GakuMotion::jsonlite::ParseText(statusResp, stJson, err));
+				EXPECT(stJson.BoolPath("ok", false));
+				EXPECT(stJson.StringPath("status.phase", "") == "idle");
+				EXPECT(!stJson.BoolPath("status.recording", true));
+				EXPECT(stJson.IntPath("config.width", 0) == 1920);
+				EXPECT(stJson.IntPath("config.fps", 0) == 60);
+				EXPECT(stJson.BoolPath("services.screenshot.available", false));
+				EXPECT(stJson.BoolPath("services.ffmpeg.available", false));
+
+				// video.start rejects invalid resolution cleanly
+				const std::string badStart = invokeTool(*startTool, R"({"resolution":"invalid"})");
+				GakuMotion::jsonlite::Value badJson;
+				EXPECT(GakuMotion::jsonlite::ParseText(badStart, badJson, err));
+				EXPECT(!badJson.BoolPath("ok", true));
+				EXPECT(!badJson.StringPath("error", "").empty());
+
+				// video.stop when idle returns structured error
+				const std::string idleStop = invokeTool(*stopTool, "{}");
+				GakuMotion::jsonlite::Value idleStopJson;
+				EXPECT(GakuMotion::jsonlite::ParseText(idleStop, idleStopJson, err));
+				EXPECT(!idleStopJson.BoolPath("ok", true));
+
+				// video.start with overrides (fps, resolution, outputDir)
+				const std::string outDirJson = VideoExporter::util::JString(
+					VideoExporter::util::WideToUtf8(tmp.dir.wstring()));
+				const std::string startArgs = std::string("{\"fps\":30,\"resolution\":\"320x180\",") +
+					"\"recordingMode\":\"freerun\",\"codec\":\"libx264\",\"muxAudio\":false,\"outputDir\":" + outDirJson + "}";
+				const std::string startResp = invokeTool(*startTool, startArgs);
+				GakuMotion::jsonlite::Value startJson;
+				EXPECT(GakuMotion::jsonlite::ParseText(startResp, startJson, err));
+				EXPECT(startJson.BoolPath("ok", false));
+				EXPECT(startJson.BoolPath("started", false));
+				EXPECT(startJson.IntPath("config.width", 0) == 320);
+				EXPECT(startJson.IntPath("config.height", 0) == 180);
+				EXPECT(startJson.IntPath("config.fps", 0) == 30);
+
+				rec.OnTick(); // Start session
+				rec.OnTick(); // Capture frame 1
+				rec.OnTick(); // Capture frame 2
+				EXPECT(rec.IsRecording());
+
+				// video.stop cleanly stops recording
+				const std::string stopResp = invokeTool(*stopTool, "{}");
+				GakuMotion::jsonlite::Value stopJson;
+				EXPECT(GakuMotion::jsonlite::ParseText(stopResp, stopJson, err));
+				EXPECT(stopJson.BoolPath("ok", false));
+
+				rec.OnTick(); // Process pending stop
+				EXPECT(WaitForRecorderFinish(rec, 30000));
+
+				const std::string finalStatusResp = invokeTool(*statusTool, "{}");
+				GakuMotion::jsonlite::Value finalJson;
+				EXPECT(GakuMotion::jsonlite::ParseText(finalStatusResp, finalJson, err));
+				EXPECT(finalJson.BoolPath("ok", false));
+				EXPECT(finalJson.StringPath("status.phase", "") == "completed");
+				const std::string outPath = finalJson.StringPath("status.lastOutputPath", "");
+				EXPECT(!outPath.empty());
+				EXPECT(std::filesystem::is_regular_file(VideoExporter::util::Utf8ToWide(outPath)));
+			}
+
+			adapter.Shutdown();
+			EXPECT(!adapter.IsConnected());
+			EXPECT(mockReg.unregisterOwnerCalls == 1);
+			EXPECT(mockReg.unregisteredOwners.size() == 1 && mockReg.unregisteredOwners[0] == "videoexporter");
+			EXPECT(mockReg.tools.empty());
+		}
+
+		// 2. Compiled DLL test: verify lazy registration + unregister via VideoExporter.dll if built.
+		std::error_code ec;
+		const std::filesystem::path dllPath = std::filesystem::current_path() / L"build" / L"native" / L"VideoExporter.dll";
+		if (std::filesystem::is_regular_file(dllPath, ec))
+		{
+			HMODULE mod = LoadLibraryW(dllPath.c_str());
+			EXPECT(mod != nullptr);
+			if (mod)
+			{
+				auto queryFn = reinterpret_cast<FnGakuPlugin_Query>(GetProcAddress(mod, "GakuPlugin_Query"));
+				EXPECT(queryFn != nullptr);
+				GakuPluginDescriptor desc{};
+				EXPECT(queryFn(GAKU_ABI_VERSION, sizeof(desc), &desc) == GAKU_OK);
+
+				MockAutoToolsRegistry dllReg;
+				GakuHostApi dllHost{};
+				dllHost.abiVersion = GAKU_ABI_VERSION;
+				dllHost.structSize = sizeof(dllHost);
+				dllHost.hostContext = &dllReg;
+				dllHost.registerService = [](void*, const char*, uint32_t, const void*) -> GakuStatus {
+					return GAKU_OK;
+				};
+				dllHost.queryService = [](void* ctx, const char* name, uint32_t reqVer, uint32_t outSize, void* out) -> GakuStatus {
+					auto* mr = static_cast<MockAutoToolsRegistry*>(ctx);
+					if (std::string(name) == GAKU_SERVICE_AUTOTOOLS_REGISTRY)
+					{
+						if (!mr->available) return GAKU_E_UNAVAILABLE;
+						if (reqVer != GAKU_AUTOTOOLS_REGISTRY_VERSION) return GAKU_E_VERSION;
+						if (outSize < sizeof(GakuAutoToolsRegistryV1)) return GAKU_E_SIZE;
+						*static_cast<GakuAutoToolsRegistryV1*>(out) = mr->Table();
+						return GAKU_OK;
+					}
+					return GAKU_E_UNAVAILABLE;
+				};
+
+				void* pluginState = nullptr;
+				EXPECT(desc.activate(&dllHost, &pluginState) == GAKU_OK);
+				EXPECT(pluginState != nullptr);
+
+				// Not yet available onRuntimeReady
+				if (desc.onRuntimeReady) desc.onRuntimeReady(pluginState);
+				EXPECT(dllReg.tools.empty());
+
+				// Becomes available after onRuntimeReady -> picked up on OnTick
+				dllReg.available = true;
+				desc.onTick(pluginState, 0.016f);
+				EXPECT(dllReg.tools.size() == 3);
+				const auto* stTool = dllReg.FindTool("video.status");
+				EXPECT(stTool != nullptr);
+				if (stTool)
+				{
+					const std::string resp = invokeTool(*stTool, "{}");
+					GakuMotion::jsonlite::Value j;
+					std::string err;
+					EXPECT(GakuMotion::jsonlite::ParseText(resp, j, err));
+					EXPECT(j.BoolPath("ok", false));
+					EXPECT(j.StringPath("status.phase", "") == "idle");
+				}
+
+				desc.shutdown(pluginState);
+				EXPECT(dllReg.unregisterOwnerCalls == 1);
+				EXPECT(dllReg.tools.empty());
+				FreeLibrary(mod);
+			}
+		}
+	}
 } // namespace
 
 int main()
@@ -1860,6 +2172,7 @@ int main()
 	TestPluginDllAbiAndLazyServices();
 	TestWakeControlDeduplicationAndDeferredEndOfFrameCapture();
 	TestSwapchainPresentPathAndFallback();
+	TestAutoToolsRegistryAdapter();
 
 	if (g_failures == 0)
 	{

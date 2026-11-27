@@ -78,6 +78,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="include\GakuAudio.h" />
+    <ClInclude Include="include\GakuAutoToolsRegistry.h" />
     <ClInclude Include="include\GakuMotionClock.h" />
     <ClInclude Include="include\GakuMotionStageState.h" />
     <ClInclude Include="include\GakuPaths.h" />
@@ -90,6 +91,7 @@
     <ClInclude Include="src\Config.hpp" />
     <ClInclude Include="src\FfmpegPipeline.hpp" />
     <ClInclude Include="src\GkJsonLite.hpp" />
+    <ClInclude Include="src\VideoAutoTools.hpp" />
     <ClInclude Include="src\VideoExporterWebPanel.hpp" />
     <ClInclude Include="src\VideoRecorder.hpp" />
   </ItemGroup>
