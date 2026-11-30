@@ -1,7 +1,16 @@
+// SPDX-License-Identifier: MIT
+//
+// GakuLoader Public Plugin SDK
+// See the applicable MIT license notice.
+
 #pragma once
 
 #include <stdint.h>
 #include "GakuPlugin.h"
+
+/* Experimental contract (GakuLoader-API 0.1.0 Developer Preview).
+   Optional WebView2 plugin-panel contract; layout and semantics may evolve
+   prior to stabilization in 1.0.0. */
 
 #ifdef __cplusplus
 extern "C" {

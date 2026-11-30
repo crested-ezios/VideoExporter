@@ -20,7 +20,7 @@ $localInclude = Join-Path $RepoRoot 'include'
 $groups = @(
     @{
         Name = 'GakuLoader'
-        CandidateIncludes = @('..\..\GakuLoader\main\include', '..\..\GakuLoader\dev\include')
+        CandidateIncludes = @('..\..\GakuLoader-API\include', '..\..\GakuLoader\main\include', '..\..\GakuLoader\dev\include')
         Files = @(
             'GakuPlugin.h',
             'GakuPluginMetadata.h',
