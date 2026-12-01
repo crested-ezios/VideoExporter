@@ -1,24 +1,24 @@
-﻿# VideoExporter
+# VideoExporter
 
-## Repository & Branch Model
+## 仓库与分支模型
 
-- Single-branch `main` repository (`git-work/VideoExporter/main`).
-- Make local Git checkpoints on `main` after validating requested changes; do not push to remote repositories unless explicitly authorized.
+- 单分支 `main` 仓库（`git-work/VideoExporter/main`）。
+- 在验证所请求的改动后，于 `main` 上创建本地 Git 检查点；除非获得明确授权，否则不要推送到远程仓库。
 
-## Build & Verification
+## 构建与验证
 
-- Use `build.ps1` (`-Target Runtime|Frontend|Tests|All`) for local MSVC/MSBuild builds (`VideoExporter.vcxproj`), frontend staging, and native tests.
-- Use `tests/run_tests.ps1` for offline C++ verification (`test_video_exporter.cpp`, also invokes `tools/check_contract_headers.ps1`).
-- Run `powershell -NoProfile -ExecutionPolicy Bypass -File tools\check_contract_headers.ps1` to verify SHA256 parity of vendored headers against sibling `GakuLoader-API`/`GakuLoader`, `GakuMotion`, `ScreenshotManager`, `GakuAudio`, and `GakuAutoTools` checkouts.
-- For `frontend/` changes, run `npm run typecheck`, `npm test`, and `powershell -NoProfile -ExecutionPolicy Bypass -File frontend\build.ps1` (keep `base: './'` in `vite.config.ts` for offline `VideoExporter.UI` virtual-host assets).
-- **Runtime prerequisite**: `ffmpeg.exe` and `ffprobe.exe` must be available on `PATH` for `tests/run_tests.ps1` (4K E2E tests) and runtime export pipelines.
+- 使用 `build.ps1`（`-Target Runtime|Frontend|Tests|All`）执行本地 MSVC/MSBuild 构建（`VideoExporter.vcxproj`）、前端产物暂存（frontend staging）及原生测试。
+- 使用 `tests/run_tests.ps1` 进行离线 C++ 验证（`test_video_exporter.cpp`，同时会调用 `tools/check_contract_headers.ps1`）。
+- 运行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools\check_contract_headers.ps1`，以校验内置（vendored）头文件与同级 `GakuLoader-API`/`GakuLoader`、`GakuMotion`、`ScreenshotManager`、`GakuAudio` 及 `GakuAutoTools` 检出目录的 SHA256 一致性。
+- 涉及 `frontend/` 改动时，需运行 `npm run typecheck`、`npm test` 以及 `powershell -NoProfile -ExecutionPolicy Bypass -File frontend\build.ps1`（在 `vite.config.ts` 中保持 `base: './'`，以支持离线的 `VideoExporter.UI` 虚拟主机资源加载）。
+- **运行时前提条件**：`PATH` 中必须存在可用的 `ffmpeg.exe` 与 `ffprobe.exe`，以支持 `tests/run_tests.ps1`（4K 端到端测试）及运行时导出管线。
 
-## Cross-Plugin Contract Stability
+## 跨插件契约稳定性
 
-- Keep cross-plugin contracts and vendored headers aligned and ABI-compatible across `ScreenshotManager` (`GakuScreenshot.h`), `GakuMotion` (`GakuMotionClock.h`), `GakuAudio` (`GakuAudio.h`), `GakuAutoTools` (`GakuAutoToolsRegistry.h`), and `GakuLoader-API` (`GakuPlugin.h`, `GakuPluginMetadata.h`, `GakuPaths.h`, `GakuPaths.hpp`, `GakuWebPanel.h`).
+- 保持跨插件契约及内置头文件在以下仓库与模块间的一致性与 ABI 兼容性：`ScreenshotManager`（`GakuScreenshot.h`）、`GakuMotion`（`GakuMotionClock.h`）、`GakuAudio`（`GakuAudio.h`）、`GakuAutoTools`（`GakuAutoToolsRegistry.h`）以及 `GakuLoader-API`（`GakuPlugin.h`、`GakuPluginMetadata.h`、`GakuPaths.h`、`GakuPaths.hpp`、`GakuWebPanel.h`）。
 
-## Hygiene & Boundaries
+## 工程卫生与边界约束
 
-- Keep all `.ps1` scripts strictly ASCII-only (Windows PowerShell 5.1 ANSI parsing).
-- Store local handoff/planning notes under `DevAgents/handoffs/` (gitignored via `DevAgents/`).
-- Do not deploy to any game directory or push to remote repositories unless authorized.
+- 所有 `.ps1` 脚本必须严格保持纯 ASCII 编码（兼容 Windows PowerShell 5.1 ANSI 解析）。
+- 将本地交接与规划文档存放在 `DevAgents/handoffs/` 下（已通过 `DevAgents/` 在 Git 中忽略）。
+- 除非获得授权，否则不要部署到任何游戏目录或推送到远程仓库。
