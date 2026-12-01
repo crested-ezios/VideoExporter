@@ -8,6 +8,9 @@ GakuLoader 原生 4K 锁步视频录制与 FFmpeg 后期合成插件（`videoexp
   - 录制启动时按 `width × height × 4`（最高 4K `3840×2160` / `4096×2160` / 竖屏 `2160×3840`）分配 4 个帧槽位，录制结束立即释放。
   - **锁步录制模式**（完整曲目 / 起止时间区间）：通过 `acquireRecordingLease` + `recordingBegin` + `notifyFrameRendered(1)` 与 `GakuMotion` 时钟逐帧锁步推进；当环形缓冲区已满时暂停调用 `notifyFrameRendered`，确保永不丢帧。
   - **自由录制模式**：不依赖 `gakumotion.clock/v1` 租约，独立捕获每帧渲染画面。
+- **双路径帧捕获与渲染后回调调度**
+  - **渲染后延迟捕获（`gakuloader.render-frame` / `gakuloader.render-frame-status`）**：绑定 `afterRender` 回调在主渲染帧结束后执行帧捕获；当宿主渲染 Hook 不可用（`GAKU_RENDER_FRAME_HOOK_UNAVAILABLE`）时自动回退至 `OnTick` 捕获。
+  - **Swapchain Present 不透明窗口直采（`swapchain-present`）**：当启用不透明导出且目标分辨率与窗口一致、编码器非 Alpha 透明格式时，优先通过 `ScreenshotManager` 的 `armPresentCapture` / `consumePresentCapture`（及取消时的 `cancelPresentCapture`）从 `IDXGISwapChain::Present` 后备缓冲采集；其余场景（如缩放分辨率、透明通道或绿幕抠像）使用 `captureFrameImmediate`（`offscreen-camera`）。
 - **FFmpeg 双阶段管线 (`FfmpegPipeline`)**
   - **Stage A（实时管道编码）**：通过 `CreateProcessW`（`CREATE_NO_WINDOW`）启动 `ffmpeg.exe` 接收 `rawvideo rgba` 标准输入流并异步读取 `stderr` 进度，支持：
     - **MP4 H.264 / HEVC**：`auto`（优先 `h264_nvenc` 或回退 `libx264`）、`h264_nvenc`、`hevc_nvenc`、`libx264`、`libx265`（支持 `yuv420p` / `yuv444p` 与 CRF `14..28`）。
@@ -19,6 +22,9 @@ GakuLoader 原生 4K 锁步视频录制与 FFmpeg 后期合成插件（`videoexp
   - 前端工程位于 `frontend/`，构建产物部署于 `<dllDir>\VideoExporter.UI`（虚拟主机 `videoexporter.invalid`）。
   - 可选注册前景热键 `toggle-recording`（默认 `F12`）启停录制。
   - 配置文件原子写入 `<configRoot>/config.json`，默认输出目录为 `<userData or localRoot>/Videos`。
+- **自动化集成与宿主插件元数据（`gakuautotools.registry/v1` / `gakuloader.plugins`）**
+  - 可选接入 `gakuautotools.registry/v1`（`include/GakuAutoToolsRegistry.h`），向 `GakuAutoTools` 注册 `video.status`、`video.start` 与 `video.stop` 工具。
+  - 导出 `GakuPlugin_QueryMetadata`（声明对 `screenshotmanager` 的必需依赖及 `gakumotion`、`gakuaudio` 的可选依赖），并通过 `gakuloader.plugins`（`include/GakuPluginMetadata.h`）检测依赖加载状态并记录诊断信息。
 
 ## 构建与测试
 
