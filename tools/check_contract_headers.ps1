@@ -33,8 +33,7 @@ $groups = @(
         Name = 'GakuMotion'
         CandidateIncludes = @('..\..\GakuMotion\dev\include', '..\..\GakuMotion\main\include')
         Files = @(
-            'GakuMotionClock.h',
-            'GakuMotionStageState.h'
+            'GakuMotionClock.h'
         )
     },
     @{
@@ -49,6 +48,13 @@ $groups = @(
         CandidateIncludes = @('..\..\GakuAudio\main\include', '..\..\GakuAudio\dev\include')
         Files = @(
             'GakuAudio.h'
+        )
+    },
+    @{
+        Name = 'GakuAutoTools'
+        CandidateIncludes = @('..\..\GakuAutoTools\include', '..\..\GakuAutoTools\main\include')
+        Files = @(
+            'GakuAutoToolsRegistry.h'
         )
     }
 )
