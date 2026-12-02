@@ -29,10 +29,6 @@
 
 namespace
 {
-	const char* const kPluginMaintainers[] = {
-		"crested-ezios",
-	};
-
 	const GakuPluginLocalizedTextV1 kPluginLocalizedSummaries[] = {
 		{"en", "4K lockstep video recorder and FFmpeg compositing plugin for GakuLoader."},
 		{"zh-Hans", "面向 GakuLoader 的 4K 锁步视频录制与 FFmpeg 后期合成插件。"},
@@ -834,9 +830,9 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
 	GakuPluginMetadataV1 meta{};
 	meta.abiVersion = GAKU_METADATA_ABI_VERSION;
 	meta.structSize = sizeof(GakuPluginMetadataV1);
-	meta.originalAuthor = "VideoExporter Contributors";
-	meta.maintainerCount = static_cast<uint32_t>(std::size(kPluginMaintainers));
-	meta.maintainers = kPluginMaintainers;
+	meta.originalAuthor = "crested-ezios";
+	meta.maintainerCount = 0u;
+	meta.maintainers = nullptr;
 	meta.subVersion = "";
 	meta.releaseChannel = "stable";
 	meta.summary = "4K lockstep video recorder and FFmpeg compositing plugin for GakuLoader.";

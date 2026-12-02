@@ -12,9 +12,9 @@
     "ja": "GakuLoader 向けの 4K ロックステップ録画および FFmpeg 合成プラグイン。"
   },
   "authors": [
-    "VideoExporter Contributors",
     "crested-ezios"
   ],
+  "maintainers": [],
   "license": "MIT",
   "categories": [
     "capture",

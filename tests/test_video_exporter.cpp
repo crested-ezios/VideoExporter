@@ -987,9 +987,8 @@ namespace
 			EXPECT(queryMetaFn(GAKU_METADATA_ABI_VERSION, sizeof(meta), &meta) == GAKU_OK);
 			EXPECT(meta.abiVersion == GAKU_METADATA_ABI_VERSION);
 			EXPECT(meta.structSize == sizeof(GakuPluginMetadataV1));
-			EXPECT(meta.originalAuthor && std::string(meta.originalAuthor) == "VideoExporter Contributors");
-			EXPECT(meta.maintainerCount == 1u && meta.maintainers && meta.maintainers[0] &&
-				std::string(meta.maintainers[0]) == "crested-ezios");
+			EXPECT(meta.originalAuthor && std::string(meta.originalAuthor) == "crested-ezios");
+			EXPECT(meta.maintainerCount == 0u && meta.maintainers == nullptr);
 			EXPECT(meta.subVersion && std::string(meta.subVersion).empty());
 			EXPECT(meta.releaseChannel && std::string(meta.releaseChannel) == "stable");
 			EXPECT(meta.summary && std::string(meta.summary) == "4K lockstep video recorder and FFmpeg compositing plugin for GakuLoader.");

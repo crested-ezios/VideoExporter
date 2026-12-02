@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 #define GAKU_METADATA_ABI_VERSION 1u
-#define GAKU_LOADER_VERSION "1.1.0"
+#define GAKU_LOADER_VERSION "1.2.0"
 
 #define GAKU_SERVICE_PLUGINS "gakuloader.plugins"
 #define GAKU_PLUGINS_SERVICE_VERSION 1u
@@ -106,7 +106,7 @@ typedef struct GakuHostInfoV1 {
     uint32_t structSize;       /* sizeof(GakuHostInfoV1) */
     uint32_t pluginAbiVersion; /* GAKU_ABI_VERSION */
     uint32_t pluginCount;      /* Number of discovered plugin records (including disabled/failed) */
-    char loaderVersion[64];    /* Host SemVer string, e.g. "1.1.0" */
+    char loaderVersion[64];    /* Host SemVer string, e.g. "1.2.0" */
 } GakuHostInfoV1;
 
 typedef struct GakuPluginSummaryV1 {

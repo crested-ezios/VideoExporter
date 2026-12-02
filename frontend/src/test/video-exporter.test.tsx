@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../App'
 import { MockVideoExporterBridgeClient, setDisableAutoMockForTest } from '../bridge'
+import { cn } from '../lib/utils'
 import { videoExporterStore } from '../store'
 
 async function renderConnectedApp() {
@@ -195,5 +196,29 @@ describe('VideoExporter UI & Store', () => {
     await waitFor(() => {
       expect(screen.getByText('VideoExporter 原生桥接不可用')).toBeInTheDocument()
     })
+  })
+
+  it('preserves foreground text colors when merging custom text-gaku-* font-size tokens', async () => {
+    const merged = cn('bg-primary text-primary-foreground', 'text-gaku-base').split(/\s+/)
+    expect(merged).toContain('bg-primary')
+    expect(merged).toContain('text-primary-foreground')
+    expect(merged).toContain('text-gaku-base')
+
+    const overriddenSize = cn('text-gaku-base text-primary-foreground', 'text-gaku-sm').split(/\s+/)
+    expect(overriddenSize).toContain('text-primary-foreground')
+    expect(overriddenSize).toContain('text-gaku-sm')
+    expect(overriddenSize).not.toContain('text-gaku-base')
+
+    setDisableAutoMockForTest(false)
+    videoExporterStore.resetForTest(mockClient)
+    await renderConnectedApp()
+
+    const startBtn = screen.getByTestId('toggle-recording-btn')
+    expect(startBtn.className.split(/\s+/)).toContain('text-primary-foreground')
+    expect(startBtn.className.split(/\s+/)).toContain('text-gaku-base')
+
+    const activeFpsBtn = screen.getByRole('button', { name: '60 FPS' })
+    expect(activeFpsBtn.className.split(/\s+/)).toContain('text-primary-foreground')
+    expect(activeFpsBtn.className.split(/\s+/)).toContain('text-gaku-sm')
   })
 })
