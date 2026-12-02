@@ -1,0 +1,67 @@
+{
+  "schema": "gakuloader-plugin/1",
+  "id": "videoexporter",
+  "kind": "plugin",
+  "systemPlugin": false,
+  "name": "VideoExporter",
+  "summary": "4K lockstep video recorder and FFmpeg compositing plugin for GakuLoader.",
+  "localizedSummaries": {
+    "en": "4K lockstep video recorder and FFmpeg compositing plugin for GakuLoader.",
+    "zh-Hans": "面向 GakuLoader 的 4K 锁步视频录制与 FFmpeg 后期合成插件。",
+    "zh-Hant": "面向 GakuLoader 的 4K 鎖步影片錄製與 FFmpeg 後期合成外掛。",
+    "ja": "GakuLoader 向けの 4K ロックステップ録画および FFmpeg 合成プラグイン。"
+  },
+  "authors": [
+    "VideoExporter Contributors",
+    "crested-ezios"
+  ],
+  "license": "MIT",
+  "categories": [
+    "capture",
+    "video"
+  ],
+  "tags": [
+    "video",
+    "ffmpeg",
+    "4k",
+    "recording"
+  ],
+  "links": {
+    "repository": "https://github.com/crested-ezios/VideoExporter",
+    "issues": "https://github.com/crested-ezios/VideoExporter/issues",
+    "homepage": "https://github.com/crested-ezios/VideoExporter"
+  },
+  "compatibility": {
+    "minLoaderVersion": ">=1.1.0",
+    "abiVersion": 1
+  },
+  "dependencies": [
+    {
+      "id": "screenshotmanager",
+      "versionRange": ">=0.1.0",
+      "kind": "required"
+    },
+    {
+      "id": "gakumotion",
+      "versionRange": ">=0.1.1",
+      "kind": "optional"
+    },
+    {
+      "id": "gakuaudio",
+      "versionRange": ">=0.1.0",
+      "kind": "optional"
+    }
+  ],
+  "conflicts": [],
+  "release": {
+    "provider": "github-releases",
+    "assetPattern": "VideoExporter-*-win-x64.zip",
+    "prereleaseAssetPattern": "VideoExporter-*-win-x64.zip"
+  },
+  "install": {
+    "layout": "plugins-root",
+    "entryDll": "VideoExporter.dll",
+    "auxiliaryDlls": [],
+    "preservePaths": []
+  }
+}
