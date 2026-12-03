@@ -2,6 +2,7 @@ import type { RequestOptions } from './bridge/protocol'
 
 export { BridgeError, PROTOCOL_VERSION, type RequestOptions } from './bridge/protocol'
 
+export type UiLanguage = 'zh-CN' | 'zh-TW' | 'en' | 'ja'
 export type RecordingMode = 'lockstep_full' | 'lockstep_range' | 'freerun'
 export type VideoCodec =
   | 'auto'
@@ -109,12 +110,14 @@ export interface ServiceStatuses {
 export interface AppearanceInfo {
   theme: number
   uiScale: number
+  language?: UiLanguage
 }
 
 export interface VideoExporterStateSnapshot {
   config: RecorderConfig
   status: RecorderStatus
   services: ServiceStatuses
+  language?: UiLanguage
   appearance: AppearanceInfo
 }
 
@@ -179,6 +182,7 @@ export type VideoExporterMethods = {
 export type VideoExporterEvents = {
   'state.changed': VideoExporterStateSnapshot
   'appearance.changed': AppearanceInfo
+  'language.changed': { language: UiLanguage }
   'ffmpeg.browsed': BrowseResult
   'bridge.closed': { reason?: string }
 }
@@ -201,41 +205,39 @@ export interface VideoExporterBridgeClient {
 }
 
 export const RESOLUTION_PRESETS = [
-  { id: '1280x720', label: '1280×720 (HD)', width: 1280, height: 720 },
-  { id: '1920x1080', label: '1920×1080 (FHD)', width: 1920, height: 1080 },
-  { id: '2560x1440', label: '2560×1440 (2K QHD)', width: 2560, height: 1440 },
-  { id: '3840x2160', label: '3840×2160 (4K UHD)', width: 3840, height: 2160 },
-  { id: '1080x1920', label: '1080×1920 (竖屏 FHD)', width: 1080, height: 1920 },
-  { id: '2160x3840', label: '2160×3840 (竖屏 4K)', width: 2160, height: 3840 },
+  { id: '1280x720', label: '1280×720', width: 1280, height: 720 },
+  { id: '1920x1080', label: '1920×1080', width: 1920, height: 1080 },
+  { id: '2560x1440', label: '2560×1440', width: 2560, height: 1440 },
+  { id: '3840x2160', label: '3840×2160', width: 3840, height: 2160 },
+  { id: '1080x1920', label: '1080×1920 Portrait', width: 1080, height: 1920 },
+  { id: '2160x3840', label: '2160×3840 Portrait', width: 2160, height: 3840 },
 ] as const
 
 export const FPS_PRESETS = [24, 30, 60, 120] as const
 
 export const CODEC_OPTIONS: ReadonlyArray<{
   value: VideoCodec
-  label: string
   alpha: boolean
   container: string
 }> = [
-  { value: 'auto', label: 'MP4 H.264 (自动优选 NVENC)', alpha: false, container: 'MP4' },
-  { value: 'h264_nvenc', label: 'MP4 H.264 (NVIDIA NVENC)', alpha: false, container: 'MP4' },
-  { value: 'libx264', label: 'MP4 H.264 (CPU libx264)', alpha: false, container: 'MP4' },
-  { value: 'hevc_nvenc', label: 'MP4 HEVC (NVIDIA NVENC)', alpha: false, container: 'MP4' },
-  { value: 'libx265', label: 'MP4 HEVC (CPU libx265)', alpha: false, container: 'MP4' },
-  { value: 'prores_ks', label: 'MOV ProRes 4444 (带Alpha透明)', alpha: true, container: 'MOV' },
-  { value: 'libvpx-vp9', label: 'WebM VP9 (带Alpha透明)', alpha: true, container: 'WebM' },
+  { value: 'auto', alpha: false, container: 'MP4' },
+  { value: 'h264_nvenc', alpha: false, container: 'MP4' },
+  { value: 'libx264', alpha: false, container: 'MP4' },
+  { value: 'hevc_nvenc', alpha: false, container: 'MP4' },
+  { value: 'libx265', alpha: false, container: 'MP4' },
+  { value: 'prores_ks', alpha: true, container: 'MOV' },
+  { value: 'libvpx-vp9', alpha: true, container: 'WebM' },
 ]
 
 export const POST_FILTER_OPTIONS: ReadonlyArray<{
   value: PostFilterPreset
-  label: string
   expr: string
 }> = [
-  { value: 'none', label: '无滤镜（无损混流 Copy）', expr: '' },
-  { value: 'sharpen', label: '细节锐化 (unsharp)', expr: 'unsharp=5:5:0.75:5:5:0.0' },
-  { value: 'vivid', label: '色彩增强 (vivid eq)', expr: 'eq=contrast=1.06:saturation=1.15:brightness=0.01' },
-  { value: 'motion_smooth', label: '运动平滑 (tblend)', expr: 'tblend=all_mode=average' },
-  { value: 'custom', label: '自定义 -vf 滤镜', expr: '' },
+  { value: 'none', expr: '' },
+  { value: 'sharpen', expr: 'unsharp=5:5:0.75:5:5:0.0' },
+  { value: 'vivid', expr: 'eq=contrast=1.06:saturation=1.15:brightness=0.01' },
+  { value: 'motion_smooth', expr: 'tblend=all_mode=average' },
+  { value: 'custom', expr: '' },
 ]
 
 export function isAlphaCodec(codec: VideoCodec): boolean {
@@ -273,7 +275,7 @@ export const DEFAULT_STATUS: RecorderStatus = {
   elapsedSec: 0,
   progress: 0,
   ringOverflowStalls: 0,
-  phaseMessage: '准备就绪',
+  phaseMessage: '',
   lastOutputPath: '',
   lastError: '',
 }

@@ -10,7 +10,7 @@ async function renderConnectedApp() {
     render(<App />)
   })
   await waitFor(() => {
-    expect(screen.getByTestId('service-badges')).toBeInTheDocument()
+    expect(screen.getByTestId('service-status')).toBeInTheDocument()
   })
 }
 
@@ -30,18 +30,28 @@ describe('VideoExporter UI & Store', () => {
     vi.useRealTimers()
   })
 
-  it('connects and renders all four service status badges and FFmpeg encoders', async () => {
+  it('connects and renders compact service summary and expandable diagnostic table', async () => {
     await renderConnectedApp()
 
-    const badges = screen.getByTestId('service-badges')
-    expect(badges).toHaveTextContent('ScreenshotManager: 就绪 (4096px)')
-    expect(badges).toHaveTextContent('绿幕透明通道已探测')
-    expect(badges).toHaveTextContent('GakuMotion 时钟: Campus Mode!! (Preview)')
-    expect(badges).toHaveTextContent('GakuAudio: 已连接 (concert_hall)')
-    expect(badges).toHaveTextContent('FFmpeg: n7.1.1-preview')
-    expect(badges).toHaveTextContent('NVENC')
-    expect(badges).toHaveTextContent('ProRes 4444')
-    expect(badges).toHaveTextContent('VP9 Alpha')
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('视频导出')
+
+    const serviceStatus = screen.getByTestId('service-status')
+    expect(serviceStatus).toHaveTextContent('ScreenshotManager: 就绪')
+    expect(serviceStatus).toHaveTextContent('GakuMotion 时钟: 2:12.5')
+    expect(serviceStatus).toHaveTextContent('GakuAudio: concert_hall')
+    expect(serviceStatus).toHaveTextContent('FFmpeg: n7.1.1-preview')
+    expect(screen.queryByTestId('service-status-table')).not.toBeInTheDocument()
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('service-status-toggle'))
+    })
+    const table = screen.getByTestId('service-status-table')
+    expect(table).toHaveTextContent('4096px')
+    expect(table).toHaveTextContent('绿幕透明')
+    expect(table).toHaveTextContent('Campus Mode!! (Preview)')
+    expect(table).toHaveTextContent('NVENC*')
+    expect(table).toHaveTextContent('ProRes 4444')
+    expect(table).toHaveTextContent('VP9 Alpha')
   })
 
   it('updates FPS, custom resolution, and recording scope range inputs', async () => {
@@ -76,17 +86,16 @@ describe('VideoExporter UI & Store', () => {
   it('shows alpha capture controls for ProRes 4444 and VP9 and custom -vf for custom preset', async () => {
     await renderConnectedApp()
 
-    expect(screen.queryByLabelText('透明通道采集模式')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('透明通道')).not.toBeInTheDocument()
     await act(async () => {
       await videoExporterStore.updateConfig({ codec: 'prores_ks' })
     })
-    expect(screen.getByText(/ProRes 4444 \(yuva444p10le\)/)).toBeInTheDocument()
-    expect(screen.getByLabelText('透明通道采集模式')).toBeInTheDocument()
+    expect(screen.getByLabelText('透明通道')).toBeInTheDocument()
 
     await act(async () => {
       await videoExporterStore.updateConfig({ postFilterPreset: 'custom' })
     })
-    const vfInput = screen.getByLabelText('自定义 -vf 滤镜表达式')
+    const vfInput = screen.getByLabelText('自定义 -vf 滤镜')
     expect(vfInput).toBeInTheDocument()
     await act(async () => {
       fireEvent.change(vfInput, { target: { value: 'unsharp=5:5:1.0:5:5:0.0' } })
@@ -97,7 +106,7 @@ describe('VideoExporter UI & Store', () => {
     })
   })
 
-  it('starts and stops recording and updates live HUD metrics', async () => {
+  it('starts and stops recording and updates live progress metrics', async () => {
     await renderConnectedApp()
 
     const reqSpy = vi.spyOn(mockClient, 'request')
@@ -117,6 +126,7 @@ describe('VideoExporter UI & Store', () => {
         config: snap.config,
         services: snap.services,
         appearance: snap.appearance,
+        language: snap.language,
         status: {
           ...snap.status,
           phase: 'recording',
@@ -151,7 +161,7 @@ describe('VideoExporter UI & Store', () => {
     const reqSpy = vi.spyOn(mockClient, 'request')
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '浏览...' }))
+      fireEvent.click(screen.getByRole('button', { name: '浏览…' }))
     })
     await waitFor(() => {
       expect(reqSpy).toHaveBeenCalledWith('ffmpeg.browse', {})
@@ -167,7 +177,7 @@ describe('VideoExporter UI & Store', () => {
     })
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '打开文件夹' }))
+      fireEvent.click(screen.getByRole('button', { name: '打开目录' }))
     })
     await waitFor(() => {
       expect(reqSpy).toHaveBeenCalledWith(
@@ -181,8 +191,39 @@ describe('VideoExporter UI & Store', () => {
     })
     await waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe('apple-light')
+      expect(document.documentElement.dataset.gakuTheme).toBe('apple-light')
       expect(document.documentElement.classList.contains('dark')).toBe(false)
       expect(document.documentElement.style.zoom).toBe('1.25')
+    })
+  })
+
+  it('syncs 4 host languages via language.changed and updates documentElement.lang', async () => {
+    await renderConnectedApp()
+    expect(document.documentElement.lang).toBe('zh-CN')
+
+    act(() => {
+      mockClient.setLanguage('en')
+    })
+    await waitFor(() => {
+      expect(document.documentElement.lang).toBe('en')
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Video export')
+      expect(screen.getByTestId('phase-badge')).toHaveTextContent('Idle')
+    })
+
+    act(() => {
+      mockClient.setLanguage('zh-TW')
+    })
+    await waitFor(() => {
+      expect(document.documentElement.lang).toBe('zh-TW')
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('影片匯出')
+    })
+
+    act(() => {
+      mockClient.setLanguage('ja')
+    })
+    await waitFor(() => {
+      expect(document.documentElement.lang).toBe('ja')
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('動画書き出し')
     })
   })
 
@@ -194,7 +235,7 @@ describe('VideoExporter UI & Store', () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByText('VideoExporter 原生桥接不可用')).toBeInTheDocument()
+      expect(screen.getByText('无法连接插件桥接')).toBeInTheDocument()
     })
   })
 

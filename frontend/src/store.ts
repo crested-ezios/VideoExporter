@@ -1,6 +1,14 @@
 import { useSyncExternalStore } from 'react'
 import { getVideoExporterBridge, setVideoExporterBridge } from './bridge'
 import {
+  msgActionFailed,
+  msgFfmpegProbeOk,
+  msgFfmpegSelected,
+  msgFolderOpened,
+  normalizeUiLanguage,
+  t,
+} from './i18n'
+import {
   DEFAULT_CONFIG,
   DEFAULT_SERVICES,
   DEFAULT_STATUS,
@@ -8,6 +16,7 @@ import {
   type RecorderConfig,
   type RecorderStatus,
   type ServiceStatuses,
+  type UiLanguage,
   type VideoExporterBridgeClient,
   type VideoExporterStateSnapshot,
 } from './protocol'
@@ -19,6 +28,7 @@ export interface StoreState {
   connectionError: string | null
   actionNotice: string | null
   actionError: string | null
+  language: UiLanguage
   config: RecorderConfig
   status: RecorderStatus
   services: ServiceStatuses
@@ -33,10 +43,11 @@ function initialStoreState(): StoreState {
     connectionError: null,
     actionNotice: null,
     actionError: null,
+    language: 'zh-CN',
     config: { ...DEFAULT_CONFIG },
     status: { ...DEFAULT_STATUS },
     services: structuredClone(DEFAULT_SERVICES),
-    appearance: { theme: 0, uiScale: 1 },
+    appearance: { theme: 0, uiScale: 1, language: 'zh-CN' },
   }
 }
 
@@ -64,13 +75,17 @@ class VideoExporterStore {
   }
 
   private applySnapshot(snap: VideoExporterStateSnapshot): void {
-    this.setState((prev) => ({
-      ...prev,
-      config: snap.config,
-      status: snap.status,
-      services: snap.services,
-      appearance: snap.appearance ?? prev.appearance,
-    }))
+    this.setState((prev) => {
+      const nextLang = normalizeUiLanguage(snap.language ?? snap.appearance?.language ?? prev.language)
+      return {
+        ...prev,
+        language: nextLang,
+        config: snap.config,
+        status: snap.status,
+        services: snap.services,
+        appearance: snap.appearance ?? prev.appearance,
+      }
+    })
   }
 
   async connect(): Promise<void> {
@@ -83,7 +98,7 @@ class VideoExporterStore {
         connected: false,
         connecting: false,
         bridgeKind: null,
-        connectionError: 'WebView2 原生桥接不可用，请在 GakuLoader 面板内打开或使用预览模式。',
+        connectionError: t(prev.language, 'bridgeUnavailableHelp'),
       }))
       return
     }
@@ -107,21 +122,38 @@ class VideoExporterStore {
         }),
         client.on('appearance.changed', (appearance) => {
           if (bootId !== this.bootCounter) return
-          this.setState((prev) => ({ ...prev, appearance }))
+          this.setState((prev) => ({
+            ...prev,
+            appearance,
+            language: appearance.language ? normalizeUiLanguage(appearance.language) : prev.language,
+          }))
+        }),
+        client.on('language.changed', ({ language }) => {
+          if (bootId !== this.bootCounter) return
+          const nextLang = normalizeUiLanguage(language)
+          this.setState((prev) =>
+            prev.language === nextLang
+              ? prev
+              : {
+                  ...prev,
+                  language: nextLang,
+                  appearance: { ...prev.appearance, language: nextLang },
+                },
+          )
         }),
         client.on('ffmpeg.browsed', (res) => {
           if (bootId !== this.bootCounter) return
           if (res.state === 'accepted' && res.path) {
             this.setState((prev) => ({
               ...prev,
-              actionNotice: `已选择 FFmpeg: ${res.path}`,
+              actionNotice: msgFfmpegSelected(prev.language, res.path),
               actionError: null,
             }))
             void this.refreshState()
           } else if (res.state === 'failed') {
             this.setState((prev) => ({
               ...prev,
-              actionError: res.notice || '选择 FFmpeg 文件失败',
+              actionError: msgActionFailed(prev.language, 'browseFfmpeg', res.notice || ''),
             }))
           }
         }),
@@ -130,7 +162,7 @@ class VideoExporterStore {
           this.setState((prev) => ({
             ...prev,
             connected: false,
-            connectionError: '原生桥接会话已关闭',
+            connectionError: t(prev.language, 'bridgeDisconnected'),
           }))
         }),
       )
@@ -138,23 +170,31 @@ class VideoExporterStore {
       const snapshot = await client.request('state.get', {})
       if (bootId !== this.bootCounter) return
 
-      this.setState((prev) => ({
-        ...prev,
-        connected: true,
-        connecting: false,
-        connectionError: null,
-        config: snapshot.config,
-        status: snapshot.status,
-        services: snapshot.services,
-        appearance: snapshot.appearance ?? prev.appearance,
-      }))
+      this.setState((prev) => {
+        const nextLang = normalizeUiLanguage(snapshot.language ?? snapshot.appearance?.language ?? prev.language)
+        return {
+          ...prev,
+          connected: true,
+          connecting: false,
+          connectionError: null,
+          language: nextLang,
+          config: snapshot.config,
+          status: snapshot.status,
+          services: snapshot.services,
+          appearance: snapshot.appearance ?? prev.appearance,
+        }
+      })
     } catch (error) {
       if (bootId !== this.bootCounter) return
       this.setState((prev) => ({
         ...prev,
         connected: false,
         connecting: false,
-        connectionError: error instanceof Error ? error.message : '连接 VideoExporter 桥接失败',
+        connectionError: msgActionFailed(
+          prev.language,
+          'connect',
+          error instanceof Error ? error.message : String(error),
+        ),
       }))
     }
   }
@@ -182,7 +222,11 @@ class VideoExporterStore {
     } catch (error) {
       this.setState((prev) => ({
         ...prev,
-        actionError: error instanceof Error ? error.message : '刷新状态失败',
+        actionError: msgActionFailed(
+          prev.language,
+          'refresh',
+          error instanceof Error ? error.message : String(error),
+        ),
       }))
     }
   }
@@ -200,7 +244,11 @@ class VideoExporterStore {
     } catch (error) {
       this.setState((prev) => ({
         ...prev,
-        actionError: error instanceof Error ? error.message : '更新配置失败',
+        actionError: msgActionFailed(
+          prev.language,
+          'config',
+          error instanceof Error ? error.message : String(error),
+        ),
       }))
       return false
     }
@@ -220,7 +268,11 @@ class VideoExporterStore {
     } catch (error) {
       this.setState((prev) => ({
         ...prev,
-        actionError: error instanceof Error ? error.message : '无法开始录制',
+        actionError: msgActionFailed(
+          prev.language,
+          'start',
+          error instanceof Error ? error.message : String(error),
+        ),
       }))
       return false
     }
@@ -239,7 +291,11 @@ class VideoExporterStore {
     } catch (error) {
       this.setState((prev) => ({
         ...prev,
-        actionError: error instanceof Error ? error.message : '无法停止录制',
+        actionError: msgActionFailed(
+          prev.language,
+          'stop',
+          error instanceof Error ? error.message : String(error),
+        ),
       }))
       return false
     }
@@ -254,14 +310,18 @@ class VideoExporterStore {
       })
       this.setState((prev) => ({
         ...prev,
-        actionNotice: `已打开目录: ${res.path}`,
+        actionNotice: msgFolderOpened(prev.language, res.path),
         actionError: null,
       }))
       return true
     } catch (error) {
       this.setState((prev) => ({
         ...prev,
-        actionError: error instanceof Error ? error.message : '打开目录失败',
+        actionError: msgActionFailed(
+          prev.language,
+          'openFolder',
+          error instanceof Error ? error.message : String(error),
+        ),
       }))
       return false
     }
@@ -274,20 +334,24 @@ class VideoExporterStore {
       if (res.state === 'accepted' && res.path) {
         this.setState((prev) => ({
           ...prev,
-          actionNotice: `已选择 FFmpeg: ${res.path}`,
+          actionNotice: msgFfmpegSelected(prev.language, res.path),
           actionError: null,
         }))
         await this.refreshState()
       } else if (res.state === 'failed') {
         this.setState((prev) => ({
           ...prev,
-          actionError: res.notice || '选择 FFmpeg 文件失败',
+          actionError: msgActionFailed(prev.language, 'browseFfmpeg', res.notice || ''),
         }))
       }
     } catch (error) {
       this.setState((prev) => ({
         ...prev,
-        actionError: error instanceof Error ? error.message : '浏览 FFmpeg 失败',
+        actionError: msgActionFailed(
+          prev.language,
+          'browseFfmpeg',
+          error instanceof Error ? error.message : String(error),
+        ),
       }))
     }
   }
@@ -303,14 +367,20 @@ class VideoExporterStore {
         ...prev,
         services: { ...prev.services, ffmpeg: res.ffmpeg },
         actionNotice: res.ffmpeg.available
-          ? `FFmpeg 探测成功: ${res.ffmpeg.version || res.ffmpeg.ffmpegPath}`
+          ? msgFfmpegProbeOk(prev.language, res.ffmpeg.version || res.ffmpeg.ffmpegPath)
           : null,
-        actionError: res.ffmpeg.available ? null : res.ffmpeg.error || 'FFmpeg 探测失败',
+        actionError: res.ffmpeg.available
+          ? null
+          : msgActionFailed(prev.language, 'probeFfmpeg', res.ffmpeg.error || ''),
       }))
     } catch (error) {
       this.setState((prev) => ({
         ...prev,
-        actionError: error instanceof Error ? error.message : 'FFmpeg 探测失败',
+        actionError: msgActionFailed(
+          prev.language,
+          'probeFfmpeg',
+          error instanceof Error ? error.message : String(error),
+        ),
       }))
     }
   }

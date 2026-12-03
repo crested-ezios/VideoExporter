@@ -1,25 +1,21 @@
 import * as React from 'react'
 import {
-  CheckCircle2,
-  Film,
-  FolderOpen,
-  Gauge,
-  HardDriveDownload,
-  Loader2,
-  Music2,
-  PlugZap,
-  RefreshCw,
-  Search,
-  SlidersHorizontal,
-  Sparkles,
-  Square,
-  Video,
-  Wand2,
-} from 'lucide-react'
+  RiArrowDownSLine,
+  RiArrowRightSLine,
+  RiCheckboxCircleFill,
+  RiErrorWarningFill,
+  RiFolderOpenFill,
+  RiLoader4Fill,
+  RiPlugFill,
+  RiRefreshFill,
+  RiSearchLine,
+  RiStopFill,
+  RiVideoFill,
+} from '@remixicon/react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Progress } from '@/components/ui/progress'
@@ -34,6 +30,15 @@ import { Separator } from '@/components/ui/separator'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { getVideoExporterBridge } from './bridge'
+import {
+  alphaModeLabel,
+  codecLabel,
+  phaseLabel,
+  postFilterLabel,
+  recordingModeLabel,
+  resolutionPresetLabel,
+  t,
+} from './i18n'
 import {
   CODEC_OPTIONS,
   FPS_PRESETS,
@@ -56,27 +61,10 @@ function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   if (target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return true
   if (target.tagName === 'INPUT') {
-    const t = (target as HTMLInputElement).type
-    return !['button', 'checkbox', 'radio', 'range', 'submit', 'reset', 'file', 'color'].includes(t)
+    const inputType = (target as HTMLInputElement).type
+    return !['button', 'checkbox', 'radio', 'range', 'submit', 'reset', 'file', 'color'].includes(inputType)
   }
   return target.isContentEditable
-}
-
-function phaseLabel(phase: RecorderPhase): string {
-  switch (phase) {
-    case 'idle':
-      return '待机就绪'
-    case 'starting':
-      return '正在启动'
-    case 'recording':
-      return '录制中'
-    case 'post_processing':
-      return 'FFmpeg 后期合成中'
-    case 'completed':
-      return '导出完成'
-    case 'error':
-      return '出现错误'
-  }
 }
 
 function phaseBadgeVariant(phase: RecorderPhase): 'default' | 'success' | 'warning' | 'destructive' | 'muted' {
@@ -110,11 +98,13 @@ export function App() {
   const bridgeKind = useVideoExporterStore((s) => s.bridgeKind)
   const actionNotice = useVideoExporterStore((s) => s.actionNotice)
   const actionError = useVideoExporterStore((s) => s.actionError)
+  const language = useVideoExporterStore((s) => s.language)
   const config = useVideoExporterStore((s) => s.config)
   const status = useVideoExporterStore((s) => s.status)
   const services = useVideoExporterStore((s) => s.services)
   const appearance = useVideoExporterStore((s) => s.appearance)
 
+  const [diagOpen, setDiagOpen] = React.useState(false)
   const [customWidthText, setCustomWidthText] = React.useState(String(config.width))
   const [customHeightText, setCustomHeightText] = React.useState(String(config.height))
   const [rangeStartText, setRangeStartText] = React.useState(String(config.rangeStartSeconds))
@@ -133,11 +123,17 @@ export function App() {
 
   React.useEffect(() => {
     const theme = appearance?.theme ?? 0
+    const themeName = THEME_NAMES[theme] ?? 'dark'
     const root = document.documentElement
-    root.dataset.theme = THEME_NAMES[theme] ?? 'dark'
+    root.dataset.theme = themeName
+    root.dataset.gakuTheme = themeName
     root.classList.toggle('dark', DARK_THEMES.has(theme))
     root.style.zoom = String(appearance?.uiScale ?? 1)
   }, [appearance])
+
+  React.useEffect(() => {
+    document.documentElement.lang = language
+  }, [language])
 
   React.useEffect(() => {
     if (!connected) return
@@ -224,23 +220,23 @@ export function App() {
     return (
       <div className="flex h-full min-h-full w-full flex-col items-center justify-center gap-4 bg-background p-6 text-muted-foreground">
         {connectionError ? (
-          <div className="flex max-w-md flex-col items-center gap-3 rounded-xl border bg-card/90 p-6 text-center shadow-sm">
-            <div className="flex size-11 items-center justify-center rounded-full bg-destructive/15 text-destructive">
-              <PlugZap className="size-5" />
+          <div className="flex max-w-md flex-col items-center gap-3 rounded-md border bg-card p-6 text-center">
+            <div className="flex size-10 items-center justify-center rounded-md bg-destructive/15 text-destructive">
+              <RiPlugFill className="size-5" />
             </div>
             <div className="space-y-1">
-              <p className="text-gaku-md font-medium text-foreground">VideoExporter 原生桥接不可用</p>
+              <p className="text-gaku-md font-medium text-foreground">{t(language, 'bridgeUnavailableTitle')}</p>
               <p className="text-gaku-xs leading-relaxed text-muted-foreground">{connectionError}</p>
             </div>
             <Button type="button" variant="outline" size="sm" onClick={() => void videoExporterStore.connect()}>
-              <RefreshCw className="size-4" />
-              重新连接
+              <RiRefreshFill className="size-4" />
+              {t(language, 'reconnect')}
             </Button>
           </div>
         ) : (
           <div className="flex flex-col items-center gap-2.5">
-            <Loader2 className="size-7 animate-spin text-primary" />
-            <p className="text-gaku-base">{connecting ? '正在连接 VideoExporter…' : '正在初始化…'}</p>
+            <RiLoader4Fill className="size-7 animate-spin text-primary" />
+            <p className="text-gaku-base">{connecting ? t(language, 'connecting') : t(language, 'initializing')}</p>
           </div>
         )}
       </div>
@@ -254,143 +250,65 @@ export function App() {
         ? 100
         : 0
 
+  const screenshotReady =
+    services.screenshot.available && services.screenshot.runtimeReady && services.screenshot.cameraAvailable
+
+  const encoderNames: string[] = []
+  if (services.ffmpeg.encoders.h264_nvenc) {
+    encoderNames.push(services.ffmpeg.nvencRuntimeVerified ? 'NVENC*' : 'NVENC')
+  }
+  if (services.ffmpeg.encoders.libx264) encoderNames.push('x264')
+  if (services.ffmpeg.encoders.libx265) encoderNames.push('x265')
+  if (services.ffmpeg.encoders.prores_ks) encoderNames.push('ProRes 4444')
+  if (services.ffmpeg.encoders['libvpx-vp9']) encoderNames.push('VP9 Alpha')
+
+  const ffmpegVersionShort = services.ffmpeg.available
+    ? services.ffmpeg.version.replace(/^ffmpeg version\s+/i, '').slice(0, 32)
+    : t(language, 'serviceNotFound')
+
   return (
     <div className="flex h-full min-h-full w-full flex-col overflow-hidden bg-background text-foreground">
-      {/* Top Header & Service Status Badges */}
-      <header className="w-full shrink-0 border-b bg-card/80 px-5 py-3.5 backdrop-blur-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex size-10 items-center justify-center rounded-lg bg-primary/15 text-primary">
-              <Film className="size-5" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-gaku-title font-semibold leading-tight tracking-tight">VideoExporter</h1>
-                <span className="rounded bg-muted px-2 py-0.5 font-mono text-gaku-micro text-muted-foreground">
-                  v0.1.0
-                </span>
-                <Badge variant={phaseBadgeVariant(status.phase)} data-testid="phase-badge">
-                  {phaseLabel(status.phase)}
-                </Badge>
-              </div>
-              <p className="mt-1 text-gaku-xs text-muted-foreground">
-                4K 锁步视频录制与 FFmpeg 后期合成管线
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => void videoExporterStore.refreshState()}
-            >
-              <RefreshCw className="size-4" />
-              刷新状态
-            </Button>
-            {status.recording ? (
-              <Button
-                type="button"
-                variant="destructive"
-                data-testid="toggle-recording-btn"
-                onClick={() => void videoExporterStore.stopRecording()}
-              >
-                <Square className="size-4" />
-                停止录制 (F12)
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                variant="default"
-                disabled={!canStartRecording}
-                data-testid="toggle-recording-btn"
-                onClick={() => void videoExporterStore.startRecording()}
-              >
-                <Video className="size-4" />
-                开始录制 (F12)
-              </Button>
-            )}
-          </div>
+      {/* Header */}
+      <header className="flex w-full shrink-0 flex-wrap items-center justify-between gap-3 border-b bg-card px-5 py-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="text-gaku-title font-semibold leading-tight tracking-tight">{t(language, 'appTitle')}</h1>
+          <Badge variant={phaseBadgeVariant(status.phase)} data-testid="phase-badge">
+            {phaseLabel(language, status.phase)}
+          </Badge>
         </div>
 
-        {/* Service Status Badges Row */}
-        <div className="mt-3 flex flex-wrap items-center gap-2" data-testid="service-badges">
-          <Badge
-            variant={
-              services.screenshot.available &&
-              services.screenshot.runtimeReady &&
-              services.screenshot.cameraAvailable
-                ? 'success'
-                : services.screenshot.available
-                  ? 'warning'
-                  : 'destructive'
-            }
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() => void videoExporterStore.refreshState()}
           >
-            ScreenshotManager:{' '}
-            {services.screenshot.available
-              ? services.screenshot.runtimeReady && services.screenshot.cameraAvailable
-                ? `就绪 (${services.screenshot.maxDimension}px)`
-                : '等待相机'
-              : '未连接'}
-          </Badge>
-
-          {services.screenshot.greenScreenDetected && (
-            <Badge variant="default">绿幕透明通道已探测</Badge>
-          )}
-
-          <Badge variant={services.clock.available ? 'success' : 'warning'}>
-            GakuMotion 时钟:{' '}
-            {services.clock.available
-              ? services.clock.timelineDurationSeconds > 0
-                ? `${services.clock.trackTitle || '已加载'} (${formatDuration(services.clock.timelineDurationSeconds)})`
-                : '未加载曲目'
-              : '未连接'}
-          </Badge>
-
-          <Badge variant={services.audio.available ? 'success' : 'muted'}>
-            GakuAudio:{' '}
-            {services.audio.available
-              ? `已连接 (${services.audio.activePresetId || 'off'})`
-              : '未连接'}
-          </Badge>
-
-          <Badge variant={services.ffmpeg.available ? 'success' : 'destructive'} title={services.ffmpeg.version}>
-            FFmpeg:{' '}
-            {services.ffmpeg.available
-              ? services.ffmpeg.version.replace(/^ffmpeg version\s+/i, '').slice(0, 32)
-              : '未找到'}
-          </Badge>
-
-          {services.ffmpeg.available && (
-            <div className="flex flex-wrap items-center gap-1.5 text-gaku-micro text-muted-foreground">
-              {services.ffmpeg.encoders.h264_nvenc && (
-                <Badge variant={services.ffmpeg.nvencRuntimeVerified ? 'default' : 'outline'} className="text-gaku-micro">
-                  NVENC
-                </Badge>
-              )}
-              {services.ffmpeg.encoders.libx264 && (
-                <Badge variant="outline" className="text-gaku-micro">
-                  x264
-                </Badge>
-              )}
-              {services.ffmpeg.encoders.libx265 && (
-                <Badge variant="outline" className="text-gaku-micro">
-                  x265
-                </Badge>
-              )}
-              {services.ffmpeg.encoders.prores_ks && (
-                <Badge variant="outline" className="text-gaku-micro">
-                  ProRes 4444
-                </Badge>
-              )}
-              {services.ffmpeg.encoders['libvpx-vp9'] && (
-                <Badge variant="outline" className="text-gaku-micro">
-                  VP9 Alpha
-                </Badge>
-              )}
-            </div>
+            <RiRefreshFill className="size-4" />
+            {t(language, 'refreshState')}
+          </Button>
+          {status.recording ? (
+            <Button
+              type="button"
+              variant="destructive"
+              data-testid="toggle-recording-btn"
+              onClick={() => void videoExporterStore.stopRecording()}
+            >
+              <RiStopFill className="size-4" />
+              {t(language, 'stopRecording')}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="default"
+              disabled={!canStartRecording}
+              data-testid="toggle-recording-btn"
+              onClick={() => void videoExporterStore.startRecording()}
+            >
+              <RiVideoFill className="size-4" />
+              {t(language, 'startRecording')}
+            </Button>
           )}
         </div>
       </header>
@@ -399,68 +317,192 @@ export function App() {
       <main className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
         {(actionError || status.lastError) && (
           <Alert variant="destructive" data-testid="error-alert">
-            <AlertTitle>导出或操作提示</AlertTitle>
+            <RiErrorWarningFill className="size-4" />
+            <AlertTitle>{t(language, 'errorAlertTitle')}</AlertTitle>
             <AlertDescription className="break-words">{actionError || status.lastError}</AlertDescription>
           </Alert>
         )}
         {actionNotice && !actionError && (
           <Alert variant="info">
-            <CheckCircle2 className="size-4" />
+            <RiCheckboxCircleFill className="size-4" />
             <AlertDescription className="break-words">{actionNotice}</AlertDescription>
           </Alert>
         )}
 
-        {/* Live Progress HUD */}
-        <Card data-testid="progress-hud">
+        {/* Compact Collapsible Service Status & Diagnostic Table */}
+        <section className="rounded-md border bg-card" data-testid="service-status">
+          <button
+            type="button"
+            aria-expanded={diagOpen}
+            data-testid="service-status-toggle"
+            className="flex w-full items-center justify-between gap-3 px-3.5 py-2 text-left text-gaku-xs transition-colors hover:bg-muted/40"
+            onClick={() => setDiagOpen((prev) => !prev)}
+          >
+            <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+              <span className="font-medium text-foreground">{t(language, 'serviceSummaryLabel')}</span>
+              <span>
+                {t(language, 'serviceScreenshot')}:{' '}
+                <span className={screenshotReady ? 'text-success' : 'text-warning'}>
+                  {services.screenshot.available
+                    ? screenshotReady
+                      ? t(language, 'serviceConnected')
+                      : t(language, 'serviceWaitingCamera')
+                    : t(language, 'serviceDisconnected')}
+                </span>
+              </span>
+              <span>
+                {t(language, 'serviceClock')}:{' '}
+                <span className={services.clock.available ? 'text-success' : 'text-warning'}>
+                  {services.clock.available
+                    ? services.clock.timelineDurationSeconds > 0
+                      ? formatDuration(services.clock.timelineDurationSeconds)
+                      : t(language, 'serviceNoTrack')
+                    : t(language, 'serviceDisconnected')}
+                </span>
+              </span>
+              <span>
+                {t(language, 'serviceAudio')}:{' '}
+                <span className={services.audio.available ? 'text-foreground' : 'text-muted-foreground'}>
+                  {services.audio.available ? services.audio.activePresetId || 'off' : t(language, 'serviceDisconnected')}
+                </span>
+              </span>
+              <span>
+                {t(language, 'serviceFfmpeg')}:{' '}
+                <span className={services.ffmpeg.available ? 'text-success' : 'text-destructive'}>
+                  {ffmpegVersionShort}
+                </span>
+              </span>
+            </span>
+            {diagOpen ? (
+              <RiArrowDownSLine className="size-4 shrink-0 text-muted-foreground" />
+            ) : (
+              <RiArrowRightSLine className="size-4 shrink-0 text-muted-foreground" />
+            )}
+          </button>
+
+          {diagOpen && (
+            <div className="border-t" data-testid="service-status-table">
+              <table className="w-full border-collapse text-gaku-xs">
+                <thead>
+                  <tr className="border-b bg-muted/30 text-left text-muted-foreground">
+                    <th className="px-3.5 py-1.5 font-medium">{t(language, 'serviceNameCol')}</th>
+                    <th className="px-3.5 py-1.5 font-medium">{t(language, 'serviceStatusCol')}</th>
+                    <th className="px-3.5 py-1.5 font-medium">{t(language, 'serviceDetailCol')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  <tr>
+                    <td className="px-3.5 py-1.5 font-medium">{t(language, 'serviceScreenshot')}</td>
+                    <td className="px-3.5 py-1.5">
+                      <Badge variant={screenshotReady ? 'success' : services.screenshot.available ? 'warning' : 'destructive'}>
+                        {services.screenshot.available
+                          ? screenshotReady
+                            ? t(language, 'serviceConnected')
+                            : t(language, 'serviceWaitingCamera')
+                          : t(language, 'serviceDisconnected')}
+                      </Badge>
+                    </td>
+                    <td className="px-3.5 py-1.5 font-mono text-muted-foreground">
+                      {services.screenshot.available ? `${services.screenshot.maxDimension}px` : '-'}
+                      {services.screenshot.greenScreenDetected ? ` · ${t(language, 'greenScreenTag')}` : ''}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="px-3.5 py-1.5 font-medium">{t(language, 'serviceClock')}</td>
+                    <td className="px-3.5 py-1.5">
+                      <Badge variant={services.clock.available ? 'success' : 'warning'}>
+                        {services.clock.available
+                          ? services.clock.timelineDurationSeconds > 0
+                            ? t(language, 'serviceTrackLoaded')
+                            : t(language, 'serviceNoTrack')
+                          : t(language, 'serviceDisconnected')}
+                      </Badge>
+                    </td>
+                    <td className="px-3.5 py-1.5 text-muted-foreground">
+                      {services.clock.available && services.clock.timelineDurationSeconds > 0
+                        ? `${services.clock.trackTitle || t(language, 'serviceTrackLoaded')} (${formatDuration(services.clock.timelineDurationSeconds)})`
+                        : '-'}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="px-3.5 py-1.5 font-medium">{t(language, 'serviceAudio')}</td>
+                    <td className="px-3.5 py-1.5">
+                      <Badge variant={services.audio.available ? 'success' : 'muted'}>
+                        {services.audio.available ? t(language, 'serviceConnected') : t(language, 'serviceDisconnected')}
+                      </Badge>
+                    </td>
+                    <td className="px-3.5 py-1.5 font-mono text-muted-foreground">
+                      {services.audio.available ? services.audio.activePresetId || 'off' : '-'}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="px-3.5 py-1.5 font-medium">{t(language, 'serviceFfmpeg')}</td>
+                    <td className="px-3.5 py-1.5">
+                      <Badge variant={services.ffmpeg.available ? 'success' : 'destructive'}>
+                        {ffmpegVersionShort}
+                      </Badge>
+                    </td>
+                    <td className="px-3.5 py-1.5 font-mono text-muted-foreground">
+                      {encoderNames.length > 0 ? `${t(language, 'encodersLabel')}: ${encoderNames.join(', ')}` : '-'}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {/* Live Recording Progress */}
+        <Card data-testid="progress-section">
           <CardHeader className="pb-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <CardTitle className="flex items-center gap-2 text-gaku-md">
-                <Gauge className="size-4 text-primary" />
-                实时录制与编码进度 HUD
-              </CardTitle>
-              <span className="text-gaku-xs text-muted-foreground">{status.phaseMessage || phaseLabel(status.phase)}</span>
+              <CardTitle className="text-gaku-md">{t(language, 'progressTitle')}</CardTitle>
+              <span className="text-gaku-xs text-muted-foreground">
+                {status.phaseMessage || phaseLabel(language, status.phase)}
+              </span>
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
             <Progress value={progressPct} />
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
-              <div className="rounded-md border bg-surface/60 px-3 py-2">
-                <div className="text-gaku-xs text-muted-foreground">已捕获帧数</div>
+            <div className="grid grid-cols-2 divide-y rounded-md border sm:grid-cols-5 sm:divide-x sm:divide-y-0">
+              <div className="px-3 py-2">
+                <div className="text-gaku-xs text-muted-foreground">{t(language, 'metricCaptured')}</div>
                 <div className="font-mono text-gaku-base font-semibold" data-testid="hud-captured">
                   {status.capturedFrames}
                   {status.targetFrames > 0 ? ` / ${status.targetFrames}` : ''}
                 </div>
               </div>
-              <div className="rounded-md border bg-surface/60 px-3 py-2">
-                <div className="text-gaku-xs text-muted-foreground">已编码帧数</div>
+              <div className="px-3 py-2">
+                <div className="text-gaku-xs text-muted-foreground">{t(language, 'metricEncoded')}</div>
                 <div className="font-mono text-gaku-base font-semibold" data-testid="hud-encoded">
                   {status.encodedFrames}
                 </div>
               </div>
-              <div className="rounded-md border bg-surface/60 px-3 py-2">
-                <div className="text-gaku-xs text-muted-foreground">吞吐帧率</div>
+              <div className="px-3 py-2">
+                <div className="text-gaku-xs text-muted-foreground">{t(language, 'metricFps')}</div>
                 <div className="font-mono text-gaku-base font-semibold" data-testid="hud-fps">
                   {status.fps.toFixed(1)} fps
                 </div>
               </div>
-              <div className="rounded-md border bg-surface/60 px-3 py-2">
-                <div className="text-gaku-xs text-muted-foreground">已用耗时</div>
+              <div className="px-3 py-2">
+                <div className="text-gaku-xs text-muted-foreground">{t(language, 'metricElapsed')}</div>
                 <div className="font-mono text-gaku-base font-semibold" data-testid="hud-elapsed">
                   {formatDuration(status.elapsedSec)}
                 </div>
               </div>
-              <div className="rounded-md border bg-surface/60 px-3 py-2">
-                <div className="text-gaku-xs text-muted-foreground">当前阶段</div>
+              <div className="px-3 py-2">
+                <div className="text-gaku-xs text-muted-foreground">{t(language, 'metricPhase')}</div>
                 <div className="truncate text-gaku-base font-semibold" data-testid="hud-phase">
-                  {phaseLabel(status.phase)}
+                  {phaseLabel(language, status.phase)}
                 </div>
               </div>
             </div>
 
             {status.lastOutputPath && (
-              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border bg-muted/40 px-3 py-2.5 text-gaku-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border bg-muted/40 px-3 py-2 text-gaku-xs">
                 <div className="min-w-0 flex-1 break-all font-mono text-foreground" title={status.lastOutputPath} data-testid="hud-output-path">
-                  最近导出: {status.lastOutputPath}
+                  {t(language, 'recentOutputPrefix')}
+                  {status.lastOutputPath}
                 </div>
                 <Button
                   type="button"
@@ -469,8 +511,8 @@ export function App() {
                   className="shrink-0"
                   onClick={() => void videoExporterStore.openFolder(true)}
                 >
-                  <FolderOpen className="size-4" />
-                  定位文件
+                  <RiFolderOpenFill className="size-4" />
+                  {t(language, 'locateFile')}
                 </Button>
               </div>
             )}
@@ -482,15 +524,11 @@ export function App() {
           {/* Resolution, FPS & Recording Scope */}
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-2 text-gaku-md">
-                <SlidersHorizontal className="size-4 text-primary" />
-                画面规格与录制范围
-              </CardTitle>
-              <CardDescription>最高支持 4K (3840×2160 / 竖屏 2160×3840) 与零丢帧锁步时钟</CardDescription>
+              <CardTitle className="text-gaku-md">{t(language, 'sectionVideoScope')}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3.5">
               <div className="space-y-1.5">
-                <Label htmlFor="resolution-preset">分辨率预设</Label>
+                <Label htmlFor="resolution-preset">{t(language, 'resolutionPresetLabel')}</Label>
                 <Select
                   value={matchedResolutionPreset}
                   disabled={busy}
@@ -501,23 +539,25 @@ export function App() {
                     }
                   }}
                 >
-                  <SelectTrigger id="resolution-preset" aria-label="分辨率预设">
+                  <SelectTrigger id="resolution-preset" aria-label={t(language, 'resolutionPresetLabel')}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     {RESOLUTION_PRESETS.map((p) => (
                       <SelectItem key={p.id} value={p.id}>
-                        {p.label}
+                        {resolutionPresetLabel(language, p.id, p.label)}
                       </SelectItem>
                     ))}
-                    <SelectItem value="custom">自定义分辨率 ({config.width}×{config.height})</SelectItem>
+                    <SelectItem value="custom">
+                      {t(language, 'resolutionCustomPrefix')} ({config.width}×{config.height})
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="space-y-1.5">
-                  <Label htmlFor="custom-width">宽度 (px)</Label>
+                  <Label htmlFor="custom-width">{t(language, 'widthLabel')}</Label>
                   <Input
                     id="custom-width"
                     type="number"
@@ -533,7 +573,7 @@ export function App() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="custom-height">高度 (px)</Label>
+                  <Label htmlFor="custom-height">{t(language, 'heightLabel')}</Label>
                   <Input
                     id="custom-height"
                     type="number"
@@ -551,8 +591,12 @@ export function App() {
               </div>
 
               <div className="space-y-1.5">
-                <Label>输出帧率 (FPS)</Label>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <Label id="fps-group-label">{t(language, 'fpsLabel')}</Label>
+                <div
+                  role="group"
+                  aria-labelledby="fps-group-label"
+                  className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+                >
                   {FPS_PRESETS.map((fps) => (
                     <Button
                       key={fps}
@@ -571,7 +615,7 @@ export function App() {
               <Separator />
 
               <div className="space-y-1.5">
-                <Label htmlFor="recording-mode">录制范围与同步模式</Label>
+                <Label htmlFor="recording-mode">{t(language, 'recordingModeLabel')}</Label>
                 <Select
                   value={config.recordingMode}
                   disabled={busy}
@@ -579,21 +623,21 @@ export function App() {
                     void videoExporterStore.updateConfig({ recordingMode: val as RecordingMode })
                   }
                 >
-                  <SelectTrigger id="recording-mode" aria-label="录制范围与同步模式">
+                  <SelectTrigger id="recording-mode" aria-label={t(language, 'recordingModeLabel')}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="lockstep_full">完整曲目锁步录制 (GakuMotion 供录制)</SelectItem>
-                    <SelectItem value="lockstep_range">区间录制 (开始-结束秒)</SelectItem>
-                    <SelectItem value="freerun">自由录制 (无需曲目时钟)</SelectItem>
+                    <SelectItem value="lockstep_full">{recordingModeLabel(language, 'lockstep_full')}</SelectItem>
+                    <SelectItem value="lockstep_range">{recordingModeLabel(language, 'lockstep_range')}</SelectItem>
+                    <SelectItem value="freerun">{recordingModeLabel(language, 'freerun')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
 
               {config.recordingMode === 'lockstep_range' && (
-                <div className="grid grid-cols-2 gap-2.5 rounded-md border bg-muted/30 p-3">
+                <div className="grid grid-cols-2 gap-2.5">
                   <div className="space-y-1.5">
-                    <Label htmlFor="range-start">开始时间 (秒)</Label>
+                    <Label htmlFor="range-start">{t(language, 'rangeStartLabel')}</Label>
                     <Input
                       id="range-start"
                       type="number"
@@ -608,7 +652,7 @@ export function App() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="range-end">结束时间 (秒)</Label>
+                    <Label htmlFor="range-end">{t(language, 'rangeEndLabel')}</Label>
                     <Input
                       id="range-end"
                       type="number"
@@ -630,15 +674,11 @@ export function App() {
           {/* Video Codec, Alpha & Quality */}
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-2 text-gaku-md">
-                <Sparkles className="size-4 text-primary" />
-                视频编码与绿幕 Alpha 透明
-              </CardTitle>
-              <CardDescription>支持 MP4 H.264/HEVC 与 ProRes 4444 / VP9 透明通道导出</CardDescription>
+              <CardTitle className="text-gaku-md">{t(language, 'sectionCodecAlpha')}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3.5">
               <div className="space-y-1.5">
-                <Label htmlFor="video-codec">输出格式与编码器</Label>
+                <Label htmlFor="video-codec">{t(language, 'codecLabel')}</Label>
                 <Select
                   value={config.codec}
                   disabled={busy}
@@ -646,13 +686,13 @@ export function App() {
                     void videoExporterStore.updateConfig({ codec: val as VideoCodec })
                   }
                 >
-                  <SelectTrigger id="video-codec" aria-label="输出格式与编码器">
+                  <SelectTrigger id="video-codec" aria-label={t(language, 'codecLabel')}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     {CODEC_OPTIONS.map((opt) => (
                       <SelectItem key={opt.value} value={opt.value}>
-                        {opt.label}
+                        {codecLabel(language, opt.value)}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -660,8 +700,8 @@ export function App() {
               </div>
 
               {alphaSelected ? (
-                <div className="space-y-2 rounded-md border border-primary/30 bg-primary/5 p-3">
-                  <Label htmlFor="alpha-mode">透明通道采集模式</Label>
+                <div className="space-y-1.5">
+                  <Label htmlFor="alpha-mode">{t(language, 'alphaModeLabel')}</Label>
                   <Select
                     value={config.alphaMode}
                     disabled={busy}
@@ -669,24 +709,19 @@ export function App() {
                       void videoExporterStore.updateConfig({ alphaMode: val as AlphaMode })
                     }
                   >
-                    <SelectTrigger id="alpha-mode" aria-label="透明通道采集模式">
+                    <SelectTrigger id="alpha-mode" aria-label={t(language, 'alphaModeLabel')}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="auto">自动绿幕透明 (推荐)</SelectItem>
-                      <SelectItem value="force_transparent">强制透明通道采集</SelectItem>
-                      <SelectItem value="opaque">关闭透明 (仅不透明像素)</SelectItem>
+                      <SelectItem value="auto">{alphaModeLabel(language, 'auto')}</SelectItem>
+                      <SelectItem value="force_transparent">{alphaModeLabel(language, 'force_transparent')}</SelectItem>
+                      <SelectItem value="opaque">{alphaModeLabel(language, 'opaque')}</SelectItem>
                     </SelectContent>
                   </Select>
-                  <p className="text-gaku-xs leading-relaxed text-muted-foreground">
-                    {config.codec === 'prores_ks'
-                      ? '将使用 ProRes 4444 (yuva444p10le) 输出 .mov 透明视频，适合剪辑软件直接叠加。'
-                      : '将使用 VP9 (yuva420p) 输出 .webm 透明视频，体积轻量。'}
-                  </p>
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  <Label htmlFor="pixel-format">色度采样格式</Label>
+                  <Label htmlFor="pixel-format">{t(language, 'pixelFormatLabel')}</Label>
                   <Select
                     value={config.pixelFormat}
                     disabled={busy}
@@ -694,12 +729,12 @@ export function App() {
                       void videoExporterStore.updateConfig({ pixelFormat: val as PixelFormat })
                     }
                   >
-                    <SelectTrigger id="pixel-format" aria-label="色度采样格式">
+                    <SelectTrigger id="pixel-format" aria-label={t(language, 'pixelFormatLabel')}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="yuv420p">yuv420p (通用兼容，播放器支持最好)</SelectItem>
-                      <SelectItem value="yuv444p">yuv444p (全色度高保真)</SelectItem>
+                      <SelectItem value="yuv420p">yuv420p</SelectItem>
+                      <SelectItem value="yuv444p">yuv444p</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -707,14 +742,13 @@ export function App() {
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <Label>画质系数 (CRF / CQ)</Label>
-                  <span className="font-mono text-gaku-sm text-muted-foreground">
-                    {config.crf} ({config.crf <= 16 ? '极高画质' : config.crf <= 20 ? '推荐均衡' : '高压缩'})
-                  </span>
+                  <Label htmlFor="crf-slider">{t(language, 'crfLabel')}</Label>
+                  <span className="font-mono text-gaku-sm text-muted-foreground">{config.crf}</span>
                 </div>
                 <div className="flex h-gaku-control items-center">
                   <Slider
-                    aria-label="画质系数 CRF"
+                    id="crf-slider"
+                    aria-label={t(language, 'crfLabel')}
                     min={14}
                     max={28}
                     step={1}
@@ -728,49 +762,40 @@ export function App() {
                   />
                 </div>
                 <div className="flex justify-between text-gaku-xs text-muted-foreground">
-                  <span>14 (无损感)</span>
+                  <span>14</span>
                   <span>21</span>
-                  <span>28 (轻量)</span>
+                  <span>28</span>
                 </div>
               </div>
             </CardContent>
           </Card>
         </div>
 
-        {/* FFmpeg Post-Processing, Audio & Paths */}
+        {/* Audio, Post-Processing & Paths */}
         <Card>
           <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-gaku-md">
-              <Wand2 className="size-4 text-primary" />
-              FFmpeg 后期处理、音频混流与目录设置
-            </CardTitle>
-            <CardDescription>Stage B 自动混入 GakuAudio 舞台音效并执行可选视频滤镜</CardDescription>
+            <CardTitle className="text-gaku-md">{t(language, 'sectionPostPaths')}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3.5">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="flex items-center justify-between gap-3 rounded-md border bg-surface/50 px-3.5 py-2.5">
-                <div className="space-y-0.5">
-                  <div className="flex items-center gap-1.5 text-gaku-base font-medium">
-                    <Music2 className="size-4 text-primary" />
-                    混流曲目音频
-                  </div>
-                  <p className="text-gaku-xs leading-relaxed text-muted-foreground">自动从 GakuMotion 时钟读取音频轨与延迟偏移</p>
-                </div>
+              <div className="flex items-center justify-between gap-3 py-1">
+                <Label htmlFor="mux-audio-switch" className="cursor-pointer text-gaku-base font-medium">
+                  {t(language, 'muxAudioLabel')}
+                </Label>
                 <Switch
-                  aria-label="混流曲目音频"
+                  id="mux-audio-switch"
                   checked={config.muxAudio}
                   disabled={busy}
                   onCheckedChange={(checked) => void videoExporterStore.updateConfig({ muxAudio: checked })}
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-md border bg-surface/50 px-3.5 py-2.5">
-                <div className="space-y-0.5">
-                  <div className="text-gaku-base font-medium">烘焙 GakuAudio 舞台音效</div>
-                  <p className="text-gaku-xs leading-relaxed text-muted-foreground">导出 48kHz WAV 离线混响/空间 DSP 预设</p>
-                </div>
+              <div className="flex items-center justify-between gap-3 py-1">
+                <Label htmlFor="bake-audio-switch" className="cursor-pointer text-gaku-base font-medium">
+                  {t(language, 'bakeAudioLabel')}
+                </Label>
                 <Switch
-                  aria-label="烘焙 GakuAudio 舞台音效"
+                  id="bake-audio-switch"
                   checked={config.bakeAudioEffects}
                   disabled={busy || !config.muxAudio}
                   onCheckedChange={(checked) =>
@@ -782,7 +807,7 @@ export function App() {
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label htmlFor="post-filter-preset">后期视频滤镜预设</Label>
+                <Label htmlFor="post-filter-preset">{t(language, 'postFilterLabel')}</Label>
                 <Select
                   value={config.postFilterPreset}
                   disabled={busy}
@@ -790,13 +815,13 @@ export function App() {
                     void videoExporterStore.updateConfig({ postFilterPreset: val as PostFilterPreset })
                   }
                 >
-                  <SelectTrigger id="post-filter-preset" aria-label="后期视频滤镜预设">
+                  <SelectTrigger id="post-filter-preset" aria-label={t(language, 'postFilterLabel')}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     {POST_FILTER_OPTIONS.map((opt) => (
                       <SelectItem key={opt.value} value={opt.value}>
-                        {opt.label}
+                        {postFilterLabel(language, opt.value)}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -804,10 +829,10 @@ export function App() {
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="extra-ffmpeg-args">额外 FFmpeg 参数 (Stage B)</Label>
+                <Label htmlFor="extra-ffmpeg-args">{t(language, 'extraFfmpegArgsLabel')}</Label>
                 <Input
                   id="extra-ffmpeg-args"
-                  placeholder="例如: -metadata comment=Gakumas"
+                  placeholder={t(language, 'extraFfmpegArgsPlaceholder')}
                   disabled={busy}
                   className="font-mono"
                   value={extraArgsText}
@@ -826,10 +851,10 @@ export function App() {
 
             {config.postFilterPreset === 'custom' && (
               <div className="space-y-1.5">
-                <Label htmlFor="custom-vf">自定义 -vf 滤镜表达式</Label>
+                <Label htmlFor="custom-vf">{t(language, 'customVfLabel')}</Label>
                 <Input
                   id="custom-vf"
-                  placeholder="例如: unsharp=5:5:0.8:5:5:0.0,eq=saturation=1.1"
+                  placeholder={t(language, 'customVfPlaceholder')}
                   disabled={busy}
                   className="font-mono"
                   value={customVfText}
@@ -850,11 +875,11 @@ export function App() {
 
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label htmlFor="ffmpeg-path">FFmpeg 路径覆盖（留空则使用 PATH）</Label>
+                <Label htmlFor="ffmpeg-path">{t(language, 'ffmpegPathLabel')}</Label>
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
                     id="ffmpeg-path"
-                    placeholder="自动探测 PATH 中的 ffmpeg.exe"
+                    placeholder={t(language, 'ffmpegPathPlaceholder')}
                     disabled={busy}
                     className="min-w-[180px] flex-1 font-mono"
                     value={ffmpegPathText}
@@ -875,7 +900,7 @@ export function App() {
                     disabled={busy}
                     onClick={() => void videoExporterStore.browseFfmpeg()}
                   >
-                    浏览...
+                    {t(language, 'browse')}
                   </Button>
                   <Button
                     type="button"
@@ -885,14 +910,14 @@ export function App() {
                     disabled={busy}
                     onClick={() => void videoExporterStore.probeFfmpeg(ffmpegPathText)}
                   >
-                    <Search className="size-4" />
-                    探测
+                    <RiSearchLine className="size-4" />
+                    {t(language, 'probe')}
                   </Button>
                 </div>
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="output-dir">视频输出目录</Label>
+                <Label htmlFor="output-dir">{t(language, 'outputDirLabel')}</Label>
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
                     id="output-dir"
@@ -916,8 +941,8 @@ export function App() {
                     className="shrink-0"
                     onClick={() => void videoExporterStore.openFolder(false)}
                   >
-                    <HardDriveDownload className="size-4" />
-                    打开文件夹
+                    <RiFolderOpenFill className="size-4" />
+                    {t(language, 'openFolder')}
                   </Button>
                 </div>
               </div>

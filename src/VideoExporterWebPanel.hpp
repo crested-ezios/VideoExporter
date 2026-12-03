@@ -29,6 +29,7 @@ namespace VideoExporter::webpanel
 		std::function<void()> releaseBrowseFfmpeg;
 		std::function<void(bool active)> setTextInputActive;
 		std::function<void(int& theme, float& uiScale, bool& ok)> getAppearance;
+		std::function<std::string()> language;
 		std::string pluginVersion{"0.1.0"};
 	};
 
@@ -50,6 +51,7 @@ namespace VideoExporter::webpanel
 	inline constexpr const char* kSupportedEvents[] = {
 		"state.changed",
 		"appearance.changed",
+		"language.changed",
 		"ffmpeg.browsed",
 		"bridge.closed",
 	};
@@ -160,6 +162,7 @@ namespace VideoExporter::webpanel
 			baselinePending_ = true;
 			lastStateJson_.clear();
 			lastAppearanceJson_.clear();
+			lastHostLanguage_.clear();
 			lastPhase_ = RecorderPhase::Idle;
 		}
 
@@ -581,13 +584,21 @@ namespace VideoExporter::webpanel
 				Emit("appearance.changed", appearance);
 			}
 
+			const std::string curLang = ResolveHostLanguage();
+			const bool langChanged = (!lastHostLanguage_.empty() && curLang != lastHostLanguage_);
+			if (baseline || langChanged)
+			{
+				lastHostLanguage_ = curLang;
+				Emit("language.changed", "{\"language\":" + util::JString(curLang) + "}");
+			}
+
 			const auto now = std::chrono::steady_clock::now();
 			const bool active = status.busy;
 			const bool phaseChanged = (status.phase != lastPhase_);
-			const bool throttled = active && !baseline && !forceStateEvent_ && !phaseChanged &&
+			const bool throttled = active && !baseline && !forceStateEvent_ && !phaseChanged && !langChanged &&
 				(now - lastStateEmit_ < std::chrono::milliseconds(100));
 
-			if (!throttled && (baseline || forceStateEvent_ || phaseChanged || stateJson != lastStateJson_))
+			if (!throttled && (baseline || forceStateEvent_ || phaseChanged || langChanged || stateJson != lastStateJson_))
 			{
 				lastStateJson_ = stateJson;
 				lastPhase_ = status.phase;
@@ -620,13 +631,27 @@ namespace VideoExporter::webpanel
 				",\"capabilities\":" + caps + ",\"events\":" + evs + "}";
 		}
 
+		std::string ResolveHostLanguage() const
+		{
+			if (hooks_.language)
+			{
+				const std::string lang = hooks_.language();
+				if (lang == "en" || lang == "zh-CN" || lang == "zh-TW" || lang == "ja")
+				{
+					return lang;
+				}
+			}
+			return "zh-CN";
+		}
+
 		std::string BuildAppearanceJson() const
 		{
 			int theme = 0;
 			float uiScale = 1.0f;
 			bool ok = false;
 			if (hooks_.getAppearance) hooks_.getAppearance(theme, uiScale, ok);
-			return "{\"theme\":" + util::JNum(theme) + ",\"uiScale\":" + util::JNum(uiScale) + "}";
+			return "{\"theme\":" + util::JNum(theme) + ",\"uiScale\":" + util::JNum(uiScale) +
+				",\"language\":" + util::JString(ResolveHostLanguage()) + "}";
 		}
 
 		std::string BuildFullStateJson()
@@ -638,6 +663,7 @@ namespace VideoExporter::webpanel
 		{
 			std::string out = "{";
 			out += BuildRecorderStateFieldsJson(recorder_, status);
+			out += ",\"language\":" + util::JString(ResolveHostLanguage());
 			out += ",\"appearance\":" + BuildAppearanceJson();
 			out += "}";
 			return out;
@@ -666,5 +692,6 @@ namespace VideoExporter::webpanel
 		std::chrono::steady_clock::time_point lastStateEmit_{};
 		std::string lastStateJson_;
 		std::string lastAppearanceJson_;
+		std::string lastHostLanguage_;
 	};
 } // namespace VideoExporter::webpanel

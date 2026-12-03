@@ -869,6 +869,10 @@ namespace
 			scale = 1.25f;
 			ok = true;
 		};
+		std::string hostLang = "en";
+		hooks.language = [&hostLang]() {
+			return hostLang;
+		};
 
 		VideoExporter::webpanel::Bridge bridge(rec, hooks);
 
@@ -917,6 +921,19 @@ namespace
 		EXPECT(resp.BoolPath("result.services.audio.available", false));
 		EXPECT(resp.BoolPath("result.services.ffmpeg.available", false));
 		EXPECT(resp.IntPath("result.appearance.theme", -1) == 1);
+		EXPECT(resp.StringPath("result.language", "") == "en");
+		EXPECT(resp.StringPath("result.appearance.language", "") == "en");
+
+		hostLang = "ja";
+		bridge.OnUiTick();
+		bool sawLangEn = false;
+		bool sawLangJa = false;
+		for (const auto& ev : events)
+		{
+			if (ev.find("\"language.changed\"") != std::string::npos && ev.find("\"en\"") != std::string::npos) sawLangEn = true;
+			if (ev.find("\"language.changed\"") != std::string::npos && ev.find("\"ja\"") != std::string::npos) sawLangJa = true;
+		}
+		EXPECT(sawLangEn && sawLangJa);
 
 		// config.set
 		const std::string cfgResp = bridge.HandleMessageForTest(

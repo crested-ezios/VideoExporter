@@ -8,7 +8,8 @@
  */
 @layer base {
   :root,
-  [data-theme='dark'] {
+  [data-theme='dark'],
+  [data-gaku-theme='dark'] {
     --background: 222 12% 11%;
     --foreground: 220 14% 93%;
     --card: 222 12% 14%;
@@ -43,7 +44,8 @@
     color-scheme: dark;
   }
 
-  [data-theme='sapphire'] {
+  [data-theme='sapphire'],
+  [data-gaku-theme='sapphire'] {
     --background: 222 30% 9%;
     --foreground: 210 36% 94%;
     --card: 221 28% 12%;
@@ -78,7 +80,8 @@
     color-scheme: dark;
   }
 
-  [data-theme='paper'] {
+  [data-theme='paper'],
+  [data-gaku-theme='paper'] {
     --background: 60 6% 96.5%;
     --foreground: 240 8% 12%;
     --card: 0 0% 100%;
@@ -99,7 +102,7 @@
     --destructive-foreground: 0 0% 100%;
     --success: 142 50% 34%;
     --success-foreground: 0 0% 100%;
-    --warning: 35 85% 42%;
+    --warning: 32 92% 28%;
     --warning-foreground: 0 0% 100%;
     --border: 60 4% 83%;
     --input: 60 5% 84%;
@@ -113,7 +116,8 @@
     color-scheme: light;
   }
 
-  [data-theme='apple-light'] {
+  [data-theme='apple-light'],
+  [data-gaku-theme='apple-light'] {
     --background: 240 10% 97.5%;
     --foreground: 240 6% 10%;
     --card: 0 0% 100%;
@@ -134,7 +138,7 @@
     --destructive-foreground: 0 0% 100%;
     --success: 142 55% 36%;
     --success-foreground: 0 0% 100%;
-    --warning: 35 90% 44%;
+    --warning: 32 92% 28%;
     --warning-foreground: 0 0% 100%;
     --border: 240 6% 88%;
     --input: 240 6% 86%;
@@ -148,7 +152,8 @@
     color-scheme: light;
   }
 
-  [data-theme='apple-dark'] {
+  [data-theme='apple-dark'],
+  [data-gaku-theme='apple-dark'] {
     --background: 240 3% 11%;
     --foreground: 240 6% 95%;
     --card: 240 3% 14%;

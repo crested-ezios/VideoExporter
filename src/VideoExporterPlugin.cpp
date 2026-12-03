@@ -6,6 +6,7 @@
 #include <shellapi.h>
 
 #include "../include/GakuAudio.h"
+#include "../include/GakuLanguage.h"
 #include "../include/GakuMotionClock.h"
 #include "../include/GakuPaths.hpp"
 #include "../include/GakuPlugin.h"
@@ -66,6 +67,8 @@ namespace
 		GakuRuntimeService runtime{};
 		GakuMainThreadService mainThread{};
 		GakuAppearanceService appearance{};
+		GakuLanguageServiceV1 languageService{};
+		bool hasLanguageService{false};
 		GakuFileDialogService fileDialog{};
 		GakuHotkeyService hotkeys{};
 		GakuPathsV1 paths{};
@@ -584,6 +587,12 @@ namespace
 		host->queryService(host->hostContext, GAKU_SERVICE_RUNTIME, GAKU_SERVICE_VERSION, sizeof(ctx->runtime), &ctx->runtime);
 		host->queryService(host->hostContext, GAKU_SERVICE_MAIN_THREAD, GAKU_SERVICE_VERSION, sizeof(ctx->mainThread), &ctx->mainThread);
 		host->queryService(host->hostContext, GAKU_SERVICE_APPEARANCE, GAKU_SERVICE_VERSION, sizeof(ctx->appearance), &ctx->appearance);
+		if (host->queryService(host->hostContext, GAKU_SERVICE_LANGUAGE,
+				GAKU_LANGUAGE_VERSION, sizeof(ctx->languageService), &ctx->languageService) == GAKU_OK &&
+			ctx->languageService.getLanguage)
+		{
+			ctx->hasLanguageService = true;
+		}
 		host->queryService(host->hostContext, GAKU_SERVICE_FILE_DIALOG, GAKU_SERVICE_VERSION, sizeof(ctx->fileDialog), &ctx->fileDialog);
 		host->queryService(host->hostContext, GAKU_SERVICE_HOTKEYS, GAKU_SERVICE_VERSION, sizeof(ctx->hotkeys), &ctx->hotkeys);
 
@@ -673,6 +682,26 @@ namespace
 				uiScale = app.uiScale > 0.0f ? app.uiScale : 1.0f;
 				ok = true;
 			}
+		};
+		webHooks.language = [rawCtx]() -> std::string {
+			if (rawCtx->hasLanguageService && rawCtx->languageService.getLanguage)
+			{
+				GakuUiLanguageV1 data{};
+				data.abiVersion = GAKU_LANGUAGE_VERSION;
+				data.structSize = sizeof(data);
+				if (rawCtx->languageService.getLanguage(sizeof(data), &data) == GAKU_OK)
+				{
+					switch (data.language)
+					{
+					case GAKU_LANGUAGE_ENGLISH: return "en";
+					case GAKU_LANGUAGE_SIMPLIFIED_CHINESE: return "zh-CN";
+					case GAKU_LANGUAGE_TRADITIONAL_CHINESE: return "zh-TW";
+					case GAKU_LANGUAGE_JAPANESE: return "ja";
+					default: break;
+					}
+				}
+			}
+			return {};
 		};
 		webHooks.pluginVersion = "0.1.0";
 

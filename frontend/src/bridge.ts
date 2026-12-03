@@ -6,6 +6,7 @@ import {
   DEFAULT_STATUS,
   type BrowseResult,
   type RecorderConfig,
+  type UiLanguage,
   type VideoExporterBridgeClient,
   type VideoExporterEventName,
   type VideoExporterEvents,
@@ -76,7 +77,8 @@ export class MockVideoExporterBridgeClient implements VideoExporterBridgeClient 
           ...initial?.services?.ffmpeg,
         },
       },
-      appearance: { theme: 0, uiScale: 1, ...initial?.appearance },
+      language: initial?.language ?? 'zh-CN',
+      appearance: { theme: 0, uiScale: 1, language: initial?.language ?? 'zh-CN', ...initial?.appearance },
     }
   }
 
@@ -105,7 +107,7 @@ export class MockVideoExporterBridgeClient implements VideoExporterBridgeClient 
             'appearance.get',
             'shell.setTextInputActive',
           ],
-          events: ['state.changed', 'appearance.changed', 'ffmpeg.browsed', 'bridge.closed'],
+          events: ['state.changed', 'appearance.changed', 'language.changed', 'ffmpeg.browsed', 'bridge.closed'],
         } as VideoExporterMethods[M]['result']
       case 'bridge.ping':
         return { pong: true } as VideoExporterMethods[M]['result']
@@ -228,8 +230,16 @@ export class MockVideoExporterBridgeClient implements VideoExporterBridgeClient 
   }
 
   setAppearance(theme: number, uiScale: number): void {
-    this.state.appearance = { theme, uiScale }
-    this.emit('appearance.changed', { theme, uiScale })
+    const language = this.state.language ?? this.state.appearance.language ?? 'zh-CN'
+    this.state.appearance = { theme, uiScale, language }
+    this.emit('appearance.changed', { theme, uiScale, language })
+  }
+
+  setLanguage(language: UiLanguage): void {
+    this.state.language = language
+    this.state.appearance = { ...this.state.appearance, language }
+    this.emit('language.changed', { language })
+    this.emit('state.changed', structuredClone(this.state))
   }
 
   close(): void {
