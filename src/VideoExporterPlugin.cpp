@@ -245,7 +245,7 @@ namespace
 				&PluginContext::hasScreenshot, &PluginContext::screenshotUnavailable, &PluginContext::screenshotDiagLogged},
 			{"gakumotion", false, "GakuMotion track lockstep unavailable (game Live lockstep and freerun remain available)",
 				&PluginContext::hasClock, &PluginContext::clockUnavailable, &PluginContext::clockDiagLogged},
-			{"gakuaudio", false, "offline DSP audio baking skipped",
+			{"gakuaudio", false, "native Live audio and offline DSP baking unavailable",
 				&PluginContext::hasAudio, &PluginContext::audioUnavailable, &PluginContext::audioDiagLogged},
 		};
 
@@ -638,12 +638,10 @@ namespace
 		recorderHost.queryClock = [rawCtx](GakuMotionClockServiceV1& out) { return QueryClockLazy(rawCtx, out); };
 		recorderHost.queryAudio = [rawCtx](GakuAudioServiceV1& out) { return QueryAudioLazy(rawCtx, out); };
 		recorderHost.nativeLiveClock = &rawCtx->nativeLiveClock;
-		recorderHost.observeLiveMusic = [rawCtx](GakuLiveMusicClockObservationV1& out) {
-			GakuLiveMusicClockServiceV1 clock{};
+		recorderHost.queryLiveMusicSource = [rawCtx](GakuLiveMusicSourceServiceV1& out) {
 			return rawCtx->host.queryService && rawCtx->host.queryService(rawCtx->host.hostContext,
-				GAKU_SERVICE_LIVE_MUSIC_CLOCK, GAKU_LIVE_MUSIC_CLOCK_VERSION, sizeof(clock), &clock) == GAKU_OK &&
-				clock.abiVersion == GAKU_LIVE_MUSIC_CLOCK_VERSION && clock.structSize >= sizeof(clock) &&
-				clock.observe && clock.observe(clock.context, &out) == GAKU_OK;
+				GAKU_SERVICE_LIVE_MUSIC_SOURCE, GAKU_LIVE_MUSIC_SOURCE_VERSION, sizeof(out), &out) == GAKU_OK &&
+				out.abiVersion == GAKU_LIVE_MUSIC_SOURCE_VERSION && out.structSize >= sizeof(out) && out.capture;
 		};
 		recorderHost.wakeMainThread = [rawCtx]() {
 			if (rawCtx->mainThread.enqueue)

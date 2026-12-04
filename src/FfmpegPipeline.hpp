@@ -86,6 +86,7 @@ namespace VideoExporter
 		std::filesystem::path tempWavPath;
 		AudioTrackInfo audio;
 		const GakuAudioServiceV1* audioService{nullptr};
+		bool alignedLiveAudio{false};
 	};
 
 	class FfmpegPipeline
@@ -799,9 +800,10 @@ namespace VideoExporter
 			error.clear();
 			std::error_code ec;
 
-			auto cleanupTemps = [&]() {
+			auto cleanupTemps = [&](bool success = false) {
 				std::error_code rmEc;
-				if (!opts.tempVideoPath.empty()) std::filesystem::remove(opts.tempVideoPath, rmEc);
+				if (!opts.tempVideoPath.empty() && (success || !opts.alignedLiveAudio))
+					std::filesystem::remove(opts.tempVideoPath, rmEc);
 				if (!opts.tempWavPath.empty()) std::filesystem::remove(opts.tempWavPath, rmEc);
 			};
 
@@ -837,7 +839,7 @@ namespace VideoExporter
 						0.1, 5.0);
 					directDelaySec = opts.audio.audioOffsetSeconds - opts.audio.startSeconds;
 
-					if (opts.config.bakeAudioEffects && opts.audioService && opts.audioService->renderOfflineWav &&
+					if (!opts.alignedLiveAudio && opts.config.bakeAudioEffects && opts.audioService && opts.audioService->renderOfflineWav &&
 						!opts.tempWavPath.empty())
 					{
 						GakuAudioOfflineRenderRequestV1 req{};
@@ -941,10 +943,13 @@ namespace VideoExporter
 			if (needAudioMux)
 			{
 				args.insert(args.end(), {L"-map", L"1:a:0"});
-				const std::string af = audioIsBakedWav
-					? std::string("apad")
-					: BuildAudioFilterChain(effectiveRate, directDelaySec, opts.audio.musicVolume);
-				args.insert(args.end(), {L"-af", util::Utf8ToWide(af)});
+				if (!opts.alignedLiveAudio)
+				{
+					const std::string af = audioIsBakedWav
+						? std::string("apad")
+						: BuildAudioFilterChain(effectiveRate, directDelaySec, opts.audio.musicVolume);
+					args.insert(args.end(), {L"-af", util::Utf8ToWide(af)});
+				}
 
 				if (ext == ".mov")
 				{
@@ -958,7 +963,7 @@ namespace VideoExporter
 				{
 					args.insert(args.end(), {L"-c:a", L"aac", L"-b:a", L"320k"});
 				}
-				args.push_back(L"-shortest");
+				if (!opts.alignedLiveAudio) args.push_back(L"-shortest");
 			}
 
 			for (const auto& extra : extraArgs)
@@ -1010,7 +1015,7 @@ namespace VideoExporter
 				return false;
 			}
 
-			cleanupTemps();
+			cleanupTemps(true);
 			return true;
 		}
 

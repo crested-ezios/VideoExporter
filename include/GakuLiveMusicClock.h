@@ -39,6 +39,41 @@ typedef struct GakuLiveMusicClockServiceV1 {
         GakuLiveMusicClockObservationV1* output);
 } GakuLiveMusicClockServiceV1;
 
+#define GAKU_SERVICE_LIVE_MUSIC_SOURCE "gakuaudio.live-music-source/v1"
+#define GAKU_LIVE_MUSIC_SOURCE_VERSION 1u
+#define GAKU_LIVE_MUSIC_PCM_F32 1u
+#define GAKU_LIVE_MUSIC_UNITYFS 2u
+
+typedef struct GakuLiveMusicSourceV1 {
+    uint32_t abiVersion;
+    uint32_t structSize;
+    uint32_t format;
+    uint32_t unityLoadType;
+    uint32_t sampleRate;
+    uint32_t channels;
+    uint32_t sampleFrames;
+    uint32_t loop;
+    double timelineStartSeconds;
+    double timelineEndSeconds;
+    double clipStartSeconds; /* Clip-local time at timelineStartSeconds. */
+    double clipRate;         /* Clip-local seconds per Live master second. */
+    char clipNameUtf8[128];
+} GakuLiveMusicSourceV1;
+
+typedef GakuStatus (*GakuLiveMusicSourceReceiverV1)(void* userData,
+    const GakuLiveMusicSourceV1* source, const void* bytes, uint32_t byteCount);
+
+typedef struct GakuLiveMusicSourceServiceV1 {
+    uint32_t abiVersion;
+    uint32_t structSize;
+    void* context;
+    /* Unity main thread only. Call once before starting capture. The receiver
+       must copy anything it needs. Bytes are interleaved float PCM or the
+       decoded source AssetBundle for a compressed/streamed AudioClip. */
+    GakuStatus (*capture)(void* context, GakuLiveMusicSourceReceiverV1 receive,
+        void* userData, char* error, uint32_t errorCapacity);
+} GakuLiveMusicSourceServiceV1;
+
 #ifdef __cplusplus
 }
 #endif

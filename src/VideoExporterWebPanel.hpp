@@ -217,6 +217,7 @@ namespace VideoExporter::webpanel
 			out += ",\"phaseMessage\":" + util::JString(s.phaseMessage);
 			out += ",\"lastOutputPath\":" + util::JString(s.lastOutputPath);
 			out += ",\"lastError\":" + util::JString(s.lastError);
+			out += ",\"audioWarning\":" + util::JString(s.audioWarning);
 			out += "}";
 			return out;
 		}

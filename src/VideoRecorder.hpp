@@ -9,6 +9,7 @@
 #include "CommonUtils.hpp"
 #include "Config.hpp"
 #include "FfmpegPipeline.hpp"
+#include "NativeLiveAudio.hpp"
 #include "NativeLiveClock.hpp"
 
 #include <algorithm>
@@ -23,6 +24,7 @@
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -61,7 +63,7 @@ namespace VideoExporter
 		std::function<bool(GakuScreenshotServiceV1&)> queryScreenshot;
 		std::function<bool(GakuMotionClockServiceV1&)> queryClock;
 		std::function<bool(GakuAudioServiceV1&)> queryAudio;
-		std::function<bool(GakuLiveMusicClockObservationV1&)> observeLiveMusic;
+		std::function<bool(GakuLiveMusicSourceServiceV1&)> queryLiveMusicSource;
 		NativeLiveClock* nativeLiveClock{};
 		std::function<void()> wakeMainThread;
 		std::function<bool()> isRenderFrameHookUnavailable;
@@ -113,6 +115,7 @@ namespace VideoExporter
 		std::string phaseMessage;
 		std::string lastOutputPath;
 		std::string lastError;
+		std::string audioWarning;
 	};
 
 	class VideoRecorder
@@ -406,6 +409,7 @@ namespace VideoExporter
 			targetFrames_ = 0;
 			ringOverflowStalls_ = 0;
 			lastError_.clear();
+			audioWarning_.clear();
 			phaseMessage_ = "正在准备录制会话";
 			sessionConfig_ = config_;
 			sessionProbe_ = probe;
@@ -729,6 +733,7 @@ namespace VideoExporter
 			s.phaseMessage = phaseMessage_;
 			s.lastOutputPath = lastOutputPath_;
 			s.lastError = lastError_;
+			s.audioWarning = audioWarning_;
 
 			if (phase_ == RecorderPhase::Recording || phase_ == RecorderPhase::PostProcessing)
 			{
@@ -806,6 +811,62 @@ namespace VideoExporter
 				slot.width = 0;
 				slot.height = 0;
 				slot.rowPitch = 0;
+			}
+		}
+
+		void SetAudioWarning(const std::string& message)
+		{
+			{
+				std::lock_guard<std::mutex> lock(stateMutex_);
+				if (!audioWarning_.empty()) audioWarning_ += " ";
+				audioWarning_ += message;
+			}
+			Log(GAKU_LOG_WARNING, "[VideoExporter] " + message);
+		}
+
+		void ReadNativeLiveAudio(const RecorderConfig& cfg, NativeLiveAudio& audio, AudioTrackInfo& track)
+		{
+			try
+			{
+				GakuLiveMusicSourceServiceV1 service{};
+				if (!host_.queryLiveMusicSource || !host_.queryLiveMusicSource(service))
+				{
+					SetAudioWarning("Native Live audio unavailable: GakuAudio Live music source service is missing.");
+					return;
+				}
+				char error[256]{};
+				const auto status = service.capture(service.context, &NativeLiveAudio::Receive, &audio, error, sizeof(error));
+				if (status != GAKU_OK || !audio.source.format)
+				{
+					audio = {};
+					SetAudioWarning("Native Live audio unavailable: " +
+						(error[0] ? SafeCString(error, sizeof(error)) : "GakuAudio returned no source data."));
+					return;
+				}
+				const auto& source = audio.source;
+				Log(GAKU_LOG_INFO, "[VideoExporter] Native Live BGM source=" +
+					std::string(source.format == GAKU_LIVE_MUSIC_PCM_F32 ? "AudioClip.GetData" : "Octo UnityFS") +
+					" clip=" + SafeCString(source.clipNameUtf8, sizeof(source.clipNameUtf8)) +
+					" loadType=" + std::to_string(source.unityLoadType) +
+					" sampleRate=" + std::to_string(source.sampleRate) + " channels=" + std::to_string(source.channels) +
+					" timelineStart=" + std::to_string(source.timelineStartSeconds) +
+					" timelineEnd=" + std::to_string(source.timelineEndSeconds) +
+					" clipStart=" + std::to_string(source.clipStartSeconds) +
+					" clipRate=" + std::to_string(source.clipRate));
+
+				if (cfg.bakeAudioEffects)
+				{
+					GakuAudioServiceV1 audioService{};
+					char preset[64]{};
+					if (host_.queryAudio && host_.queryAudio(audioService) && audioService.getActivePreset &&
+						audioService.getActivePreset(audioService.context, preset, sizeof(preset)) == GAKU_OK)
+						track.activeAudioEffectId = SafeCString(preset, sizeof(preset));
+				}
+			}
+			catch (const std::exception& ex)
+			{
+				audio = {};
+				SetAudioWarning(std::string("Native Live audio unavailable: ") + ex.what());
 			}
 		}
 
@@ -906,6 +967,11 @@ namespace VideoExporter
 				}
 			}
 
+			AudioTrackInfo audioInfo{};
+			audioInfo.startSeconds = startSeconds;
+			NativeLiveAudio nativeAudio;
+			if (useNativeLive && cfg.muxAudio) ReadNativeLiveAudio(cfg, nativeAudio, audioInfo);
+
 			const size_t frameBytes = static_cast<size_t>(cfg.width) * static_cast<size_t>(cfg.height) * 4u;
 			if (!AllocateRingSlots(frameBytes))
 			{
@@ -958,8 +1024,6 @@ namespace VideoExporter
 			bool leaseHeld = false;
 			uint64_t lastSerial = 0;
 			bool sawPlaying = false;
-			AudioTrackInfo audioInfo{};
-			audioInfo.startSeconds = startSeconds;
 
 			auto failClockStart = [&](const std::string& error) {
 				std::string ignored;
@@ -1030,7 +1094,8 @@ namespace VideoExporter
 				clock_ = clk;
 				activeLockstep_ = isLockstep;
 				activeNativeLive_ = useNativeLive;
-				liveMusicLogged_ = false;
+				firstLiveFrameSeconds_ = 0.0;
+				nativeAudio_ = std::move(nativeAudio);
 				leaseId_ = leaseId;
 				leaseHeld_ = leaseHeld;
 				lastCapturedSerial_ = lastSerial;
@@ -1489,20 +1554,12 @@ namespace VideoExporter
 				}
 				if (capturedFrames_.load(std::memory_order_relaxed) == 0)
 				{
+					{
+						std::lock_guard<std::mutex> lock(stateMutex_);
+						firstLiveFrameSeconds_ = liveFrame.seconds;
+					}
 					Log(GAKU_LOG_INFO, "[VideoExporter] First native Live frame timeline=" + std::to_string(liveFrame.seconds) +
 						" unityFrame=" + std::to_string(liveFrame.unityFrame));
-				}
-				if (!liveMusicLogged_ && host_.observeLiveMusic)
-				{
-					GakuLiveMusicClockObservationV1 music{GAKU_LIVE_MUSIC_CLOCK_VERSION, sizeof(music)};
-					if (host_.observeLiveMusic(music) && music.source == GAKU_LIVE_MUSIC_UNITY_TIMELINE &&
-						std::abs(music.timelineSeconds - liveFrame.seconds) < 0.0001 && std::isfinite(music.positionSeconds))
-					{
-						liveMusicLogged_ = true;
-						Log(GAKU_LOG_INFO, "[VideoExporter] Native Live music time=" + std::to_string(music.positionSeconds) +
-							" timeline=" + std::to_string(liveFrame.seconds) +
-							" unityFrame=" + std::to_string(liveFrame.unityFrame));
-					}
 				}
 				host_.nativeLiveClock->CommitFrame(liveFrame);
 			}
@@ -1562,6 +1619,112 @@ namespace VideoExporter
 			}
 		}
 
+		struct NativeAudioFiles
+		{
+			std::filesystem::path bank, decoded, aligned, baked, baking;
+
+			explicit NativeAudioFiles(const std::filesystem::path& path)
+				: bank(path.wstring() + L".fsb"), decoded(path.wstring() + L".decoded.wav"),
+				aligned(path.wstring() + L".aligned.wav"), baked(path), baking(path.wstring() + L".tmp")
+			{}
+
+			~NativeAudioFiles()
+			{
+				std::error_code ec;
+				for (const auto* path : {&bank, &decoded, &aligned, &baked, &baking})
+					std::filesystem::remove(*path, ec);
+			}
+		};
+
+		void DecodeLiveBundle(NativeLiveAudio& audio, const NativeAudioFiles& temps) const
+		{
+			wchar_t executable[32768]{};
+			const DWORD length = SearchPathW(nullptr, L"vgmstream-cli.exe", nullptr,
+				static_cast<DWORD>(std::size(executable)), executable, nullptr);
+			if (length == 0 || length >= std::size(executable))
+				throw std::runtime_error("vgmstream-cli.exe was not found on PATH for the compressed Live clip.");
+
+			WriteLiveFsb(temps.bank, ExtractLiveFsb(audio.bundle));
+			std::vector<uint8_t>{}.swap(audio.bundle);
+			std::error_code ec;
+			std::filesystem::remove(temps.decoded, ec);
+			DWORD exitCode{};
+			std::string output, error;
+			if (!FfmpegPipeline::RunProcessCapture(executable,
+				{L"-i", L"-W", L"4", L"-o", temps.decoded.wstring(), temps.bank.wstring()},
+				60000, exitCode, output, error, &cancelRequested_) || exitCode != 0)
+				throw std::runtime_error(error.empty() ? "vgmstream could not decode the Live FSB5." : error);
+			ReadLiveDecodedWav(temps.decoded, audio);
+		}
+
+		void PrepareNativePostAudio(PostProcessOptions& opts, NativeLiveAudio& audio, double firstFrame,
+			const NativeAudioFiles& temps)
+		{
+			try
+			{
+				if (audio.source.format == GAKU_LIVE_MUSIC_UNITYFS)
+					DecodeLiveBundle(audio, temps);
+				AlignLiveAudio(audio, firstFrame, opts.audio.recordedDurationSeconds, temps.aligned, cancelRequested_);
+				const auto& source = audio.source;
+				const double sampleAtFirstFrame = LiveSourceFrame(source, firstFrame);
+				Log(GAKU_LOG_INFO, "[VideoExporter] Native Live audio aligned: timeline=" + std::to_string(firstFrame) +
+					" clipSample=" + std::to_string(sampleAtFirstFrame) +
+					" sampleRate=" + std::to_string(source.sampleRate) +
+					" audioFrames=" + std::to_string(std::llround(opts.audio.recordedDurationSeconds * source.sampleRate)));
+				opts.audio.audioFilePath = util::WideToUtf8(temps.aligned.wstring());
+				opts.audio.hasAudio = true;
+				opts.alignedLiveAudio = true;
+			}
+			catch (const std::exception& ex)
+			{
+				if (!cancelRequested_.load(std::memory_order_acquire))
+					SetAudioWarning(std::string("Native Live audio unavailable: ") + ex.what());
+				return;
+			}
+
+			const auto& preset = opts.audio.activeAudioEffectId;
+			if (preset.empty() || preset == "off" || preset == "flat" ||
+				cancelRequested_.load(std::memory_order_acquire)) return;
+
+			try
+			{
+				BakeNativePostAudio(opts, audio.source.sampleRate, temps.baked);
+			}
+			catch (const std::exception& ex)
+			{
+				SetAudioWarning(std::string("Native Live audio effect baking failed; using dry BGM. ") + ex.what());
+			}
+		}
+
+		void BakeNativePostAudio(PostProcessOptions& opts, uint32_t sampleRate, const std::filesystem::path& baked)
+		{
+			const auto& preset = opts.audio.activeAudioEffectId;
+			const auto* service = opts.audioService;
+			const std::string bakedPath = util::WideToUtf8(baked.wstring());
+			GakuAudioOfflineRenderRequestV1 request{};
+			request.abiVersion = GAKU_AUDIO_VERSION;
+			request.structSize = sizeof(request);
+			request.inputPathUtf8 = opts.audio.audioFilePath.c_str();
+			request.outputWavPathUtf8 = bakedPath.c_str();
+			request.effectPresetId = preset.c_str();
+			request.timelineDurationSeconds = opts.audio.recordedDurationSeconds;
+			request.audioSpeed = request.playbackSpeed = request.volume = 1.0f;
+			request.targetSampleRate = sampleRate;
+			char error[256]{};
+			std::error_code ec;
+			if (service && service->renderOfflineWav &&
+				service->renderOfflineWav(service->context, &request, error, sizeof(error)) == GAKU_OK &&
+				std::filesystem::is_regular_file(baked, ec) && std::filesystem::file_size(baked, ec) > 44 && !ec)
+			{
+				opts.audio.audioFilePath = bakedPath;
+				Log(GAKU_LOG_INFO, "[VideoExporter] Baked native Live audio preset=" + preset);
+			}
+			else
+			{
+				SetAudioWarning("Native Live audio effect baking failed; using dry BGM. " + SafeCString(error, sizeof(error)));
+			}
+		}
+
 		void FinishRecordingCapture(bool abortEarly, bool isError, const std::string& errorMessage)
 		{
 			GakuMotionClockServiceV1 clk{};
@@ -1576,6 +1739,8 @@ namespace VideoExporter
 			std::filesystem::path tempWavPath;
 			std::filesystem::path finalOutputPath;
 			AudioTrackInfo audioInfo;
+			NativeLiveAudio nativeAudio;
+			double firstLiveFrame = 0.0;
 			uint64_t captured = 0;
 			double elapsedSec = 0.0;
 			std::thread writerToJoin;
@@ -1616,6 +1781,8 @@ namespace VideoExporter
 				tempWavPath = tempWavPath_;
 				finalOutputPath = finalOutputPath_;
 				audioInfo = audioInfo_;
+				nativeAudio = std::move(nativeAudio_);
+				firstLiveFrame = firstLiveFrameSeconds_;
 				writerToJoin = std::move(writerThread_);
 
 				if (abortEarly && isError)
@@ -1642,7 +1809,8 @@ namespace VideoExporter
 			// Query optional GakuAudio service for Stage B DSP baking.
 			GakuAudioServiceV1 audioService{};
 			bool hasAudioService = false;
-			if (!abortEarly && host_.queryAudio && host_.queryAudio(audioService))
+			if (!abortEarly && (!restoreNativeLive || !audioInfo.activeAudioEffectId.empty()) &&
+				host_.queryAudio && host_.queryAudio(audioService))
 			{
 				hasAudioService = true;
 			}
@@ -1666,6 +1834,8 @@ namespace VideoExporter
 				tempWavPath,
 				finalOutputPath,
 				audioInfo,
+				nativeAudio = std::move(nativeAudio),
+				firstLiveFrame,
 				captured,
 				hasAudioService,
 				audioService]() mutable {
@@ -1718,8 +1888,32 @@ namespace VideoExporter
 				postOpts.audio.recordedDurationSeconds = static_cast<double>(captured) / static_cast<double>(cfg.fps);
 				postOpts.audioService = hasAudioService ? &audioService : nullptr;
 
+				std::optional<NativeAudioFiles> nativeTemps;
+				if (nativeAudio.source.format)
+				{
+					nativeTemps.emplace(tempWavPath);
+					PrepareNativePostAudio(postOpts, nativeAudio, firstLiveFrame, *nativeTemps);
+					nativeAudio = {};
+				}
+
 				std::string postErr;
-				const bool postOk = FfmpegPipeline::RunPostProcess(postOpts, probe, &cancelRequested_, postErr);
+				bool postOk = FfmpegPipeline::RunPostProcess(postOpts, probe, &cancelRequested_, postErr);
+				if (!postOk && postOpts.alignedLiveAudio)
+				{
+					if (cancelRequested_.load(std::memory_order_acquire))
+					{
+						std::error_code ec;
+						std::filesystem::remove(tempVideoPath, ec);
+					}
+					else
+					{
+						SetAudioWarning("Native Live audio mux failed; retrying video-only. " + postErr);
+						postOpts.alignedLiveAudio = false;
+						postOpts.audio.hasAudio = false;
+						postOk = FfmpegPipeline::RunPostProcess(postOpts, probe, &cancelRequested_, postErr);
+					}
+				}
+				nativeTemps.reset();
 
 				std::lock_guard<std::mutex> stLock(stateMutex_);
 				lastEncodedFrames_ = (std::max)(ffmpeg_.EncodedFrames(), writtenFrames_.load(std::memory_order_acquire));
@@ -1758,6 +1952,7 @@ namespace VideoExporter
 		std::string phaseMessage_;
 		std::string lastOutputPath_;
 		std::string lastError_;
+		std::string audioWarning_;
 
 		RecorderConfig sessionConfig_;
 		FfmpegProbeResult sessionProbe_;
@@ -1770,7 +1965,8 @@ namespace VideoExporter
 		bool notifyErrorLogged_{false};
 		bool activeLockstep_{false};
 		bool activeNativeLive_{false};
-		bool liveMusicLogged_{false};
+		double firstLiveFrameSeconds_{0.0};
+		NativeLiveAudio nativeAudio_;
 		uint64_t leaseId_{0};
 		bool leaseHeld_{false};
 		uint64_t lastCapturedSerial_{0};

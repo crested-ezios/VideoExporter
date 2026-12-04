@@ -17,6 +17,7 @@
 #include "../src/Config.hpp"
 #include "../src/FfmpegPipeline.hpp"
 #include "../src/GkJsonLite.hpp"
+#include "../src/NativeLiveAudio.hpp"
 #include "../src/VideoAutoTools.hpp"
 #include "../src/VideoExporterWebPanel.hpp"
 #include "../src/VideoRecorder.hpp"
@@ -443,6 +444,45 @@ namespace
 		EXPECT(loaded.codec == "prores_ks");
 		EXPECT(loaded.postFilterPreset == "vivid");
 		EXPECT(loaded.crf == 15);
+	}
+
+	void TestNativeLiveAudioAlignment()
+	{
+		TempDirGuard temp(L"VideoExporterLiveAudio");
+		const auto path = temp.dir / "range.wav";
+		constexpr unsigned rate = 48000;
+		constexpr double tick = 1.0 / rate;
+		VideoExporter::NativeLiveAudio source;
+		source.source.sampleRate = rate;
+		source.source.channels = 2;
+		source.source.sampleFrames = 8;
+		source.source.timelineStartSeconds = 1.0 + 2 * tick;
+		source.source.timelineEndSeconds = 1.0 + 6 * tick;
+		source.source.clipStartSeconds = tick;
+		source.source.clipRate = 1.0;
+		for (unsigned frame = 0; frame < source.source.sampleFrames; ++frame)
+		{
+			source.pcm.push_back(static_cast<float>(frame) / 8);
+			source.pcm.push_back(-static_cast<float>(frame) / 8);
+		}
+		const std::atomic<bool> cancel{false};
+		VideoExporter::AlignLiveAudio(source, 1.0, 8 * tick, path, cancel);
+		VideoExporter::NativeLiveAudio aligned;
+		aligned.source = source.source;
+		VideoExporter::ReadLiveDecodedWav(path, aligned);
+		const std::vector<float> expected{0, 0, 0, 0, .125f, -.125f, .25f, -.25f,
+			.375f, -.375f, .5f, -.5f, 0, 0, 0, 0};
+		EXPECT(aligned.pcm == expected);
+
+		VideoExporter::AlignLiveAudio(source, 1.0 + 3 * tick, 2 * tick, path, cancel);
+		aligned.source.sampleFrames = 2;
+		VideoExporter::ReadLiveDecodedWav(path, aligned);
+		const std::vector<float> cropped{.25f, -.25f, .375f, -.375f};
+		EXPECT(aligned.pcm == cropped);
+
+		source.source.timelineStartSeconds = 1.6333333333333333;
+		source.source.clipStartSeconds = 0.7666666666666667;
+		EXPECT(std::abs(VideoExporter::LiveSourceFrame(source.source, 40.0) - 1878400.0) < 1e-6);
 	}
 
 	void TestFfmpegProbe()
@@ -2182,6 +2222,7 @@ int main()
 {
 	std::cout << "Running VideoExporter unit and real 4K FFmpeg E2E tests...\n";
 	TestConfigNormalizationAndPersistence();
+	TestNativeLiveAudioAlignment();
 	TestFfmpegProbe();
 	TestReal4kLockstepMp4WithAudioAndFilter();
 	TestReal4kAlphaProResMov();
