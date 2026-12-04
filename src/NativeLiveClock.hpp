@@ -88,23 +88,54 @@ namespace VideoExporter
 				return false;
 			}
 
+			// The capture delta only applies from the next frame. This frame's
+			// Time.deltaTime is still the real one, and DirectorUpdate would
+			// advance a seek made now by that amount. TickPendingSeek seeks
+			// once Time.deltaTime equals the step.
+			startSeconds_ = static_cast<float>(startSeconds);
+			previousFrame_ = {};
+			hasPreviousFrame_ = false;
+			sessionReady_ = false;
+			seekPending_ = true;
+			seekWaitTicks_ = 0;
+			Publish({startSeconds_, target.duration});
+			return true;
+		}
+
+		// Main thread, once per frame while a native Live recording is active.
+		// Returns false with error when the seek cannot be made.
+		bool TickPendingSeek(std::string& error)
+		{
+			if (!seekPending_) return true;
+			// Skip the frame Begin ran in: its deltaTime predates the capture delta.
+			if (++seekWaitTicks_ == 1) return true;
+			float gameDelta{};
+			const double tolerance = static_cast<double>(step_) * 0.05 + 0.00001;
+			if (!Read(getDeltaTime_, nullptr, gameDelta) || !std::isfinite(gameDelta) ||
+				std::abs(gameDelta - step_) > tolerance)
+			{
+				if (seekWaitTicks_ > 30)
+				{
+					error = "Unity did not apply the fixed Live capture delta (deltaTime " +
+						std::to_string(gameDelta) + ", step " + std::to_string(step_) + ").";
+					return false;
+				}
+				return true;
+			}
 			// The DMM 2026-11-08 dump shows set_TimelineTime seeks the master,
 			// evaluates it and resets the actor. Subsequent frames use the game
 			// graphs' normal GameTime tick. MotionDefinePlayerTimelineTrackLayerBehaviour.ProcessFrame
 			// passes the native duration to the actor graph that runs Swing.
-			float start = static_cast<float>(startSeconds);
+			void* presenter = GetHandle(presenterHandle_);
+			float start = static_cast<float>(startSeconds_);
 			void* args[] = {&start};
-			if (!Invoke(setTimelineTime_, target.presenter, args))
+			if (!Alive(presenter) || !Invoke(setTimelineTime_, presenter, args))
 			{
 				error = "The Live presenter rejected the recording seek.";
-				End();
 				return false;
 			}
-			startSeconds_ = start;
-			previousFrame_ = {};
-			hasPreviousFrame_ = false;
+			seekPending_ = false;
 			sessionReady_ = true;
-			Publish({start, target.duration});
 			return true;
 		}
 
@@ -143,7 +174,9 @@ namespace VideoExporter
 			else if (std::abs(seconds - startSeconds_) > tolerance &&
 				std::abs(seconds - startSeconds_ - step_) > tolerance)
 			{
-				error = "The first rendered Live frame missed the requested timeline start.";
+				error = "The first rendered Live frame missed the requested timeline start (director " +
+					std::to_string(seconds) + ", start " + std::to_string(startSeconds_) + ", step " +
+					std::to_string(step_) + ").";
 				return FrameStatus::Error;
 			}
 
@@ -162,6 +195,7 @@ namespace VideoExporter
 		void End()
 		{
 			sessionReady_ = false;
+			seekPending_ = false;
 			if (captureDeltaAcquired_ && HasCaptureDelta()) setCaptureDelta_(previousCaptureDelta_);
 			captureDeltaAcquired_ = false;
 			for (auto it = changes_.rbegin(); it != changes_.rend(); ++it)
@@ -571,6 +605,8 @@ namespace VideoExporter
 		float step_{};
 		bool captureDeltaAcquired_{};
 		bool sessionReady_{};
+		bool seekPending_{};
+		int seekWaitTicks_{};
 		double startSeconds_{};
 		RenderedFrame previousFrame_{};
 		bool hasPreviousFrame_{};

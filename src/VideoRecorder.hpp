@@ -517,6 +517,12 @@ namespace VideoExporter
 
 			if (isNativeLive)
 			{
+				std::string seekError;
+				if (!host_.nativeLiveClock->TickPendingSeek(seekError))
+				{
+					FinishRecordingCapture(true, true, seekError);
+					return;
+				}
 				if ((host_.isRenderFrameHookUnavailable && host_.isRenderFrameHookUnavailable()) ||
 					(wasRecording && ++ticksWithoutEndOfFrame_ >= kMaxTicksWithoutEndOfFrame))
 				{
