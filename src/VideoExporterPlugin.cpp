@@ -99,6 +99,7 @@ namespace
 		bool hotkeyRegistered{false};
 		std::wstring uiAssetsDir;
 
+		VideoExporter::NativeLiveClock nativeLiveClock;
 		std::unique_ptr<VideoExporter::VideoRecorder> recorder;
 		std::unique_ptr<VideoExporter::webpanel::Bridge> bridge;
 		std::unique_ptr<VideoExporter::autotools::Adapter> autoTools;
@@ -241,7 +242,7 @@ namespace
 		static constexpr DependencySpec kDeps[] = {
 			{"screenshotmanager", true, "frame capture unavailable",
 				&PluginContext::hasScreenshot, &PluginContext::screenshotUnavailable, &PluginContext::screenshotDiagLogged},
-			{"gakumotion", false, "lockstep clock disabled (freerun mode still available)",
+			{"gakumotion", false, "GakuMotion track lockstep unavailable (game Live lockstep and freerun remain available)",
 				&PluginContext::hasClock, &PluginContext::clockUnavailable, &PluginContext::clockDiagLogged},
 			{"gakuaudio", false, "offline DSP audio baking skipped",
 				&PluginContext::hasAudio, &PluginContext::audioUnavailable, &PluginContext::audioDiagLogged},
@@ -635,6 +636,7 @@ namespace
 		recorderHost.queryScreenshot = [rawCtx](GakuScreenshotServiceV1& out) { return QueryScreenshotLazy(rawCtx, out); };
 		recorderHost.queryClock = [rawCtx](GakuMotionClockServiceV1& out) { return QueryClockLazy(rawCtx, out); };
 		recorderHost.queryAudio = [rawCtx](GakuAudioServiceV1& out) { return QueryAudioLazy(rawCtx, out); };
+		recorderHost.nativeLiveClock = &rawCtx->nativeLiveClock;
 		recorderHost.wakeMainThread = [rawCtx]() {
 			if (rawCtx->mainThread.enqueue)
 			{
@@ -791,6 +793,10 @@ namespace
 		if (ctx->autoTools)
 		{
 			ctx->autoTools->OnTick();
+		}
+		if (ctx->runtime.getGameAssembly)
+		{
+			ctx->nativeLiveClock.Refresh(static_cast<HMODULE>(ctx->runtime.getGameAssembly()));
 		}
 		ctx->recorder->OnTick();
 	}
