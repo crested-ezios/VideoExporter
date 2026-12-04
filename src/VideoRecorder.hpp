@@ -301,7 +301,7 @@ namespace VideoExporter
 				}
 			}
 
-			if (clkOut.timelineDurationSeconds <= 0.0 && host_.nativeLiveClock)
+			if ((clkOut.timelineDurationSeconds <= 0.0 || clkOut.playbackState == 0) && host_.nativeLiveClock)
 			{
 				const auto live = host_.nativeLiveClock->GetSnapshot();
 				if (live.durationSeconds > 0.0)
@@ -852,10 +852,15 @@ namespace VideoExporter
 			bool useNativeLive = false;
 			if (isLockstep)
 			{
-				const bool hasMotionTrack = host_.queryClock && host_.queryClock(clk) &&
+				const bool hasLoadedMotionTrack = host_.queryClock && host_.queryClock(clk) &&
 					clk.getSnapshot && clk.acquireRecordingLease && clk.releaseRecordingLease &&
 					clk.recordingBegin && clk.recordingStop && clk.notifyFrameRendered &&
 					clk.getSnapshot(clk.context, &preSnap) == GAKU_OK && preSnap.timelineDurationSeconds > 0.0;
+				// A stopped GakuMotion track does not own a playing native Live:
+				// record the Live on its own clock in that case.
+				const bool nativeLivePlaying = host_.nativeLiveClock &&
+					host_.nativeLiveClock->GetSnapshot().durationSeconds > 0.0;
+				const bool hasMotionTrack = hasLoadedMotionTrack && !(nativeLivePlaying && preSnap.playbackState == 0);
 				double duration = preSnap.timelineDurationSeconds;
 				if (!hasMotionTrack)
 				{
