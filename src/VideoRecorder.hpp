@@ -1638,11 +1638,32 @@ namespace VideoExporter
 
 		void DecodeLiveBundle(NativeLiveAudio& audio, const NativeAudioFiles& temps) const
 		{
+			// A configured vgmstream-cli.exe (or its folder) wins over PATH.
+			std::string configured;
+			{
+				std::lock_guard<std::mutex> lock(stateMutex_);
+				configured = sessionConfig_.vgmstreamPathOverride;
+			}
 			wchar_t executable[32768]{};
-			const DWORD length = SearchPathW(nullptr, L"vgmstream-cli.exe", nullptr,
-				static_cast<DWORD>(std::size(executable)), executable, nullptr);
-			if (length == 0 || length >= std::size(executable))
-				throw std::runtime_error("vgmstream-cli.exe was not found on PATH for the compressed Live clip.");
+			if (!configured.empty())
+			{
+				std::filesystem::path candidate(util::Utf8ToWide(configured));
+				std::error_code ec;
+				if (std::filesystem::is_directory(candidate, ec)) candidate /= L"vgmstream-cli.exe";
+				if (!std::filesystem::is_regular_file(candidate, ec))
+					throw std::runtime_error("vgmstreamPathOverride does not name vgmstream-cli.exe: " + configured);
+				const auto wide = candidate.wstring();
+				if (wide.size() >= std::size(executable))
+					throw std::runtime_error("vgmstreamPathOverride is too long.");
+				std::copy(wide.begin(), wide.end(), executable);
+			}
+			else
+			{
+				const DWORD length = SearchPathW(nullptr, L"vgmstream-cli.exe", nullptr,
+					static_cast<DWORD>(std::size(executable)), executable, nullptr);
+				if (length == 0 || length >= std::size(executable))
+					throw std::runtime_error("vgmstream-cli.exe was not found on PATH or in vgmstreamPathOverride for the compressed Live clip.");
+			}
 
 			WriteLiveFsb(temps.bank, ExtractLiveFsb(audio.bundle));
 			std::vector<uint8_t>{}.swap(audio.bundle);
