@@ -80,6 +80,7 @@
     <ClInclude Include="include\GakuAudio.h" />
     <ClInclude Include="include\GakuAutoToolsRegistry.h" />
     <ClInclude Include="include\GakuLanguage.h" />
+    <ClInclude Include="include\GakuLiveMusicClock.h" />
     <ClInclude Include="include\GakuMotionClock.h" />
     <ClInclude Include="include\GakuPaths.h" />
     <ClInclude Include="include\GakuPaths.hpp" />

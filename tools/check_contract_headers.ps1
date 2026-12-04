@@ -48,7 +48,8 @@ $groups = @(
         Name = 'GakuAudio'
         CandidateIncludes = @('..\..\GakuAudio\main\include', '..\..\GakuAudio\dev\include')
         Files = @(
-            'GakuAudio.h'
+            'GakuAudio.h',
+            'GakuLiveMusicClock.h'
         )
     },
     @{

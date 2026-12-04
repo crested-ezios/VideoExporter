@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../include/GakuAudio.h"
+#include "../include/GakuLiveMusicClock.h"
 #include "../include/GakuMotionClock.h"
 #include "../include/GakuPlugin.h"
 #include "../include/GakuScreenshot.h"
@@ -60,6 +61,7 @@ namespace VideoExporter
 		std::function<bool(GakuScreenshotServiceV1&)> queryScreenshot;
 		std::function<bool(GakuMotionClockServiceV1&)> queryClock;
 		std::function<bool(GakuAudioServiceV1&)> queryAudio;
+		std::function<bool(GakuLiveMusicClockObservationV1&)> observeLiveMusic;
 		NativeLiveClock* nativeLiveClock{};
 		std::function<void()> wakeMainThread;
 		std::function<bool()> isRenderFrameHookUnavailable;
@@ -1017,6 +1019,7 @@ namespace VideoExporter
 				clock_ = clk;
 				activeLockstep_ = isLockstep;
 				activeNativeLive_ = useNativeLive;
+				liveMusicLogged_ = false;
 				leaseId_ = leaseId;
 				leaseHeld_ = leaseHeld;
 				lastCapturedSerial_ = lastSerial;
@@ -1478,6 +1481,18 @@ namespace VideoExporter
 					Log(GAKU_LOG_INFO, "[VideoExporter] First native Live frame timeline=" + std::to_string(liveFrame.seconds) +
 						" unityFrame=" + std::to_string(liveFrame.unityFrame));
 				}
+				if (!liveMusicLogged_ && host_.observeLiveMusic)
+				{
+					GakuLiveMusicClockObservationV1 music{GAKU_LIVE_MUSIC_CLOCK_VERSION, sizeof(music)};
+					if (host_.observeLiveMusic(music) && music.source == GAKU_LIVE_MUSIC_UNITY_TIMELINE &&
+						std::abs(music.timelineSeconds - liveFrame.seconds) < 0.0001 && std::isfinite(music.positionSeconds))
+					{
+						liveMusicLogged_ = true;
+						Log(GAKU_LOG_INFO, "[VideoExporter] Native Live music time=" + std::to_string(music.positionSeconds) +
+							" timeline=" + std::to_string(liveFrame.seconds) +
+							" unityFrame=" + std::to_string(liveFrame.unityFrame));
+					}
+				}
 				host_.nativeLiveClock->CommitFrame(liveFrame);
 			}
 			CommitCapturedFrame(writeIndex, cfg, info, isLockstep, clk, leaseId, targetFrames, snap.evaluatedFrameSerial);
@@ -1744,6 +1759,7 @@ namespace VideoExporter
 		bool notifyErrorLogged_{false};
 		bool activeLockstep_{false};
 		bool activeNativeLive_{false};
+		bool liveMusicLogged_{false};
 		uint64_t leaseId_{0};
 		bool leaseHeld_{false};
 		uint64_t lastCapturedSerial_{0};

@@ -7,6 +7,7 @@
 
 #include "../include/GakuAudio.h"
 #include "../include/GakuLanguage.h"
+#include "../include/GakuLiveMusicClock.h"
 #include "../include/GakuMotionClock.h"
 #include "../include/GakuPaths.hpp"
 #include "../include/GakuPlugin.h"
@@ -637,6 +638,13 @@ namespace
 		recorderHost.queryClock = [rawCtx](GakuMotionClockServiceV1& out) { return QueryClockLazy(rawCtx, out); };
 		recorderHost.queryAudio = [rawCtx](GakuAudioServiceV1& out) { return QueryAudioLazy(rawCtx, out); };
 		recorderHost.nativeLiveClock = &rawCtx->nativeLiveClock;
+		recorderHost.observeLiveMusic = [rawCtx](GakuLiveMusicClockObservationV1& out) {
+			GakuLiveMusicClockServiceV1 clock{};
+			return rawCtx->host.queryService && rawCtx->host.queryService(rawCtx->host.hostContext,
+				GAKU_SERVICE_LIVE_MUSIC_CLOCK, GAKU_LIVE_MUSIC_CLOCK_VERSION, sizeof(clock), &clock) == GAKU_OK &&
+				clock.abiVersion == GAKU_LIVE_MUSIC_CLOCK_VERSION && clock.structSize >= sizeof(clock) &&
+				clock.observe && clock.observe(clock.context, &out) == GAKU_OK;
+		};
 		recorderHost.wakeMainThread = [rawCtx]() {
 			if (rawCtx->mainThread.enqueue)
 			{

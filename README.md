@@ -17,7 +17,7 @@ GakuLoader 原生 4K 锁步视频录制与 FFmpeg 后期合成插件（`videoexp
     - **MP4 H.264 / HEVC**：`auto`（优先 `h264_nvenc` 或回退 `libx264`）、`h264_nvenc`、`hevc_nvenc`、`libx264`、`libx265`（支持 `yuv420p` / `yuv444p` 与 CRF `14..28`）。
     - **绿幕 Alpha 透明通道视频**：`prores_ks`（`-profile:v 4444 -pix_fmt yuva444p10le`，输出 `.mov`）与 `libvpx-vp9`（`-pix_fmt yuva420p`，输出 `.webm`）。
   - **Stage B（后期处理与音频混流）**：
-    - 支持调用 `gakuaudio.core/v1::renderOfflineWav` 烘焙 `GakuAudio` 舞台空间 DSP 音效与时间轴偏移，或由 FFmpeg 过滤器（`atempo` / `adelay` / `volume` / `apad`）直接混流。游戏内 Live 导出为纯视频。
+    - 支持调用 `gakuaudio.core/v1::renderOfflineWav` 烘焙 `GakuAudio` 舞台空间 DSP 音效与时间轴偏移，或由 FFmpeg 过滤器（`atempo` / `adelay` / `volume` / `apad`）直接混流。游戏内 Live 可通过 `gakuaudio.live-music-clock/v1` 记录音乐和画面时钟的对齐信息，导出文件为纯视频。
     - 支持无滤镜时无损流拷贝（`-c:v copy`）+ 音频编码（MP4 `aac 320k` / MOV `pcm_s16le` / WebM `libopus`），或应用 `sharpen` (`unsharp`)、`vivid` (`eq`)、`motion_smooth` (`tblend`)、自定义 `-vf` 滤镜与额外 FFmpeg 参数后原子重命名落地。
 - **独立 WebView2 管理面板（`videoexporter.web-panel/v1`）与热键**
   - 前端工程位于 `frontend/`，构建产物部署于 `<dllDir>\VideoExporter.UI`（虚拟主机 `videoexporter.invalid`）。
