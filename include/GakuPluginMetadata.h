@@ -18,7 +18,8 @@
      - Called once outside the loader lock immediately after GakuPlugin_Query.
      - Do not initialize IL2CPP, UI, hooks, or worker threads here.
      - Validate requestedAbi == GAKU_METADATA_ABI_VERSION, output != NULL, and
-       outputSize >= sizeof(GakuPluginMetadataV1) before writing *output.
+       outputSize >= GAKU_METADATA_V1_BASE_SIZE before writing *output (only write
+       fields past GAKU_METADATA_V1_BASE_SIZE when outputSize >= sizeof(GakuPluginMetadataV1)).
      - All string pointers and array pointers must point to static or module-
        lifetime storage; the host copies all strings before activate() or
        FreeLibrary(). */
@@ -95,7 +96,11 @@ typedef struct GakuPluginMetadataV1 {
     uint32_t auxiliaryDllCount;
     uint32_t reserved3;
     const char* const* auxiliaryDlls;     /* Native helper DLLs belonging to this plugin */
+    uint32_t hasRevision;                 /* 0 = unknown/unspecified, 1 = revision is valid */
+    uint32_t revision;                    /* Non-negative release revision (0 is valid when hasRevision == 1) */
 } GakuPluginMetadataV1;
+
+#define GAKU_METADATA_V1_BASE_SIZE ((uint32_t)offsetof(GakuPluginMetadataV1, hasRevision))
 
 /* Optional DLL export signature. */
 typedef GakuStatus (*FnGakuPlugin_QueryMetadata)(
@@ -111,14 +116,19 @@ typedef struct GakuHostInfoV1 {
 
 typedef struct GakuPluginSummaryV1 {
     uint32_t abiVersion;       /* GAKU_PLUGINS_SERVICE_VERSION */
-    uint32_t structSize;       /* sizeof(GakuPluginSummaryV1) */
+    uint32_t structSize;       /* sizeof(GakuPluginSummaryV1) or GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE */
     GakuPluginLoadState state;
     uint32_t hasMetadata;      /* 1 if GakuPlugin_QueryMetadata succeeded */
     char id[65];
     char name[128];
     char version[64];
     char subVersion[64];
+    char reservedPad[3];       /* Must be 0. */
+    uint32_t hasRevision;      /* 0 = unknown/unspecified, 1 = revision is valid */
+    uint32_t revision;         /* Non-negative release revision (0 is valid when hasRevision == 1) */
 } GakuPluginSummaryV1;
+
+#define GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE ((uint32_t)offsetof(GakuPluginSummaryV1, hasRevision))
 
 typedef struct GakuPluginsServiceV1 {
     uint32_t abiVersion;       /* GAKU_PLUGINS_SERVICE_VERSION */

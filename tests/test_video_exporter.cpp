@@ -990,7 +990,7 @@ namespace
 		EXPECT(queryFn(GAKU_ABI_VERSION, sizeof(desc), &desc) == GAKU_OK);
 		EXPECT(std::string(desc.id) == "videoexporter");
 		EXPECT(std::string(desc.name) == "VideoExporter");
-		EXPECT(std::string(desc.version) == "0.1.0");
+		EXPECT(std::string(desc.version) == "0.2.0");
 		EXPECT(desc.activate != nullptr && desc.onTick != nullptr && desc.shutdown != nullptr);
 
 		auto queryMetaFn = reinterpret_cast<FnGakuPlugin_QueryMetadata>(GetProcAddress(mod, "GakuPlugin_QueryMetadata"));
@@ -1000,7 +1000,10 @@ namespace
 			GakuPluginMetadataV1 meta{};
 			EXPECT(queryMetaFn(999u, sizeof(meta), &meta) == GAKU_E_VERSION);
 			EXPECT(queryMetaFn(GAKU_METADATA_ABI_VERSION, sizeof(meta), nullptr) == GAKU_E_INVALID_ARGUMENT);
-			EXPECT(queryMetaFn(GAKU_METADATA_ABI_VERSION, sizeof(meta) - 1u, &meta) == GAKU_E_SIZE);
+			EXPECT(queryMetaFn(GAKU_METADATA_ABI_VERSION, GAKU_METADATA_V1_BASE_SIZE - 1u, &meta) == GAKU_E_SIZE);
+			EXPECT(queryMetaFn(GAKU_METADATA_ABI_VERSION, GAKU_METADATA_V1_BASE_SIZE, &meta) == GAKU_OK);
+			EXPECT(meta.structSize == GAKU_METADATA_V1_BASE_SIZE);
+			meta = {};
 			EXPECT(queryMetaFn(GAKU_METADATA_ABI_VERSION, sizeof(meta), &meta) == GAKU_OK);
 			EXPECT(meta.abiVersion == GAKU_METADATA_ABI_VERSION);
 			EXPECT(meta.structSize == sizeof(GakuPluginMetadataV1));

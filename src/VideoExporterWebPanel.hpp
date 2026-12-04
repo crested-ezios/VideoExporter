@@ -30,7 +30,7 @@ namespace VideoExporter::webpanel
 		std::function<void(bool active)> setTextInputActive;
 		std::function<void(int& theme, float& uiScale, bool& ok)> getAppearance;
 		std::function<std::string()> language;
-		std::string pluginVersion{"0.1.0"};
+		std::string pluginVersion{"0.2.0"};
 	};
 
 	inline constexpr const char* kSupportedMethods[] = {
