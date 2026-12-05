@@ -919,7 +919,8 @@ namespace VideoExporter
 						args.insert(args.end(), {L"-ss", util::Utf8ToWide(ssBuf)});
 					}
 				}
-				else if (directDelaySec < -0.0005)
+				// Aligned Live audio already starts at the first recorded frame.
+				else if (!opts.alignedLiveAudio && directDelaySec < -0.0005)
 				{
 					const double seekSrcSec = (-directDelaySec) * effectiveRate;
 					char ssBuf[48]{};
