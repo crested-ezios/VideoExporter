@@ -65,6 +65,26 @@ namespace VideoExporter
 
 		enum class FrameStatus { Ready, Wait, Ended, Error };
 
+		enum class CameraPushPhase { BeforeSeek, DuringSeek, AfterSeek };
+
+		struct CameraPushSample
+		{
+			uint64_t serial{};
+			RenderedFrame frame{};
+			int cameraId{};
+			CameraPushPhase phase{};
+		};
+
+		// This correlates a camera submission with a capture. It does not certify visual readiness.
+		static bool CameraPushMatchesCapture(const CameraPushSample& push, const RenderedFrame& capture,
+			int cameraId) noexcept
+		{
+			return push.serial != 0 && push.phase == CameraPushPhase::AfterSeek &&
+				cameraId != 0 && push.cameraId == cameraId && capture.unityFrame != 0 &&
+				push.frame.unityFrame == capture.unityFrame && std::isfinite(capture.seconds) &&
+				push.frame.seconds == capture.seconds;
+		}
+
 		struct PlaybackEndFlags
 		{
 			bool started{};
@@ -147,6 +167,7 @@ namespace VideoExporter
 			// Seek at the next frame's render boundary, once Unity is using
 			// the fixed delta and the frame's DirectorUpdate has run.
 			range_ = range;
+			cameraPush_ = {};
 			beginFrame_ = static_cast<uint64_t>(unityFrame);
 			seekFrame_ = 0;
 			previousFrame_ = {};
@@ -268,11 +289,41 @@ namespace VideoExporter
 			return FrameStatus::Ready;
 		}
 
+		bool WantsCameraPushTrace() const noexcept
+		{
+			return (seekPending_ || sessionReady_) &&
+				(!hasPreviousFrame_ || previousFrame_.unityFrame < seekFrame_ + 2);
+		}
+
+		void SetCameraPushCapability(bool available) noexcept { cameraPushCapability_ = available; }
+
+		void ObserveCameraPush(void* outputCamera) noexcept try
+		{
+			if (!outputCamera || !WantsCameraPushTrace()) return;
+			void* camera = nullptr;
+			if (!Invoke(getMainCamera_, nullptr, nullptr, &camera) || camera != outputCamera || !Alive(camera)) return;
+
+			void* presenter = GetHandle(presenterHandle_);
+			void* director = GetHandle(directorHandle_);
+			int unityFrame{}, cameraId{};
+			double seconds{};
+			if (!Alive(presenter) || !Alive(director) || Master(Controller(presenter)) != director ||
+				!Read(getFrameCount_, nullptr, unityFrame) || unityFrame <= 0 ||
+				!Read(getDirectorTime_, director, seconds) || !std::isfinite(seconds) ||
+				!Read(getInstanceId_, camera, cameraId) || cameraId == 0)
+				return;
+
+			const auto phase = sessionReady_ ? CameraPushPhase::AfterSeek :
+				(seeking_ ? CameraPushPhase::DuringSeek : CameraPushPhase::BeforeSeek);
+			cameraPush_ = {cameraPush_.serial + 1, {static_cast<uint64_t>(unityFrame), seconds}, cameraId, phase};
+		}
+		catch (...) {} // Observation must leave the host camera callback unaffected.
+
 		// Only called at the seek boundary and around the first three captures.
 		std::string DescribeFrame(const char* phase) const noexcept try
 		{
-			int unityFrame{};
-			double seconds{};
+			int unityFrame{}, cameraId{};
+			double seconds = std::numeric_limits<double>::quiet_NaN();
 			float delta{};
 			void* director = GetHandle(directorHandle_);
 			std::string trace = std::string("[VideoExporter] Native Live visual phase=") + phase;
@@ -282,7 +333,7 @@ namespace VideoExporter
 			void* camera = nullptr;
 			if (Invoke(getMainCamera_, nullptr, nullptr, &camera) && Alive(camera))
 			{
-				AppendInstanceId(trace, " mainCameraId=", camera);
+				if (Read(getInstanceId_, camera, cameraId)) trace += " mainCameraId=" + std::to_string(cameraId);
 				float fov{};
 				if (Read(getCameraFov_, camera, fov)) trace += " fov=" + std::to_string(fov);
 				void* transform = nullptr;
@@ -298,6 +349,7 @@ namespace VideoExporter
 			{
 				trace += " mainCamera=unavailable";
 			}
+			AppendCameraPushTrace(trace, {unityFrame > 0 ? static_cast<uint64_t>(unityFrame) : 0, seconds}, cameraId);
 			void* presenter = GetHandle(presenterHandle_);
 			std::vector<void*> videos;
 			if (!Alive(presenter) || !FindMovies(presenter, Controller(presenter), videos))
@@ -698,6 +750,23 @@ namespace VideoExporter
 				"/paused=" + std::to_string(flags.paused) + "/skipped=" + std::to_string(flags.skipped);
 		}
 
+		void AppendCameraPushTrace(std::string& trace, const RenderedFrame& frame, int cameraId) const
+		{
+			trace += " cameraPushCapability=" + std::to_string(cameraPushCapability_);
+			if (!cameraPush_.serial)
+			{
+				trace += " cameraPush=unobserved";
+				return;
+			}
+			const char* phase = cameraPush_.phase == CameraPushPhase::AfterSeek ? "after-seek" :
+				(cameraPush_.phase == CameraPushPhase::DuringSeek ? "during-seek" : "before-seek");
+			trace += std::string(" cameraPush=") + phase + " cameraPushSerial=" + std::to_string(cameraPush_.serial) +
+				" cameraPushFrame=" + std::to_string(cameraPush_.frame.unityFrame) +
+				" cameraPushTimeline=" + std::to_string(cameraPush_.frame.seconds) +
+				" cameraPushCameraId=" + std::to_string(cameraPush_.cameraId) +
+				" cameraPushMatches=" + std::to_string(CameraPushMatchesCapture(cameraPush_, frame, cameraId));
+		}
+
 		void AppendInstanceId(std::string& trace, const char* name, void* object) const
 		{
 			int id{};
@@ -922,6 +991,8 @@ namespace VideoExporter
 		uint64_t beginFrame_{};
 		uint64_t seekFrame_{};
 		NativeLiveFrameRange range_{};
+		CameraPushSample cameraPush_{};
+		bool cameraPushCapability_{};
 		RenderedFrame previousFrame_{};
 		bool hasPreviousFrame_{};
 		mutable std::mutex snapshotMutex_;

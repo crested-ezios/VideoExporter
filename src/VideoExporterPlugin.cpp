@@ -12,6 +12,7 @@
 #include "../include/GakuPaths.hpp"
 #include "../include/GakuPlugin.h"
 #include "../include/GakuPluginMetadata.h"
+#include "../include/GakuRenderCoordination.h"
 #include "../include/GakuScreenshot.h"
 #include "../include/GakuWebPanel.h"
 
@@ -92,6 +93,8 @@ namespace
 		bool renderFrameRegistered{false};
 		bool hasRenderFrameStatus{false};
 		GakuRenderFrameStatusService renderFrameStatus{};
+		GakuRenderCoordinationServiceV1 cameraRenderTrace{};
+		bool cameraRenderTraceRegistered{false};
 
 		std::mutex dialogMutex;
 		uint64_t dialogTicket{0};
@@ -331,11 +334,42 @@ namespace
 		}
 	}
 
+	void GAKU_CALL AfterNativeCameraPush(void* userData, void*, void* outputCamera) noexcept
+	{
+		static_cast<PluginContext*>(userData)->nativeLiveClock.ObserveCameraPush(outputCamera);
+	}
+
+	void RegisterNativeCameraTrace(PluginContext* ctx)
+	{
+		if (!ctx->host.queryService || ctx->cameraRenderTraceRegistered) return;
+		GakuRenderCoordinationServiceV1 service{};
+		if (ctx->host.queryService(ctx->host.hostContext, GAKU_SERVICE_RENDER_COORDINATION,
+			GAKU_RENDER_COORDINATION_VERSION, sizeof(service), &service) != GAKU_OK ||
+			service.abiVersion != GAKU_RENDER_COORDINATION_VERSION || service.structSize < sizeof(service) ||
+			!service.getCapabilities || !service.registerObserver || !service.unregisterObserver)
+			return;
+		GakuRenderCoordinationCallbacksV1 callbacks{};
+		callbacks.abiVersion = GAKU_RENDER_COORDINATION_VERSION;
+		callbacks.structSize = sizeof(callbacks);
+		callbacks.observerId = "videoexporter.native-live-camera-trace";
+		callbacks.userData = ctx;
+		callbacks.onAfterPushCameraState = &AfterNativeCameraPush;
+		if (service.registerObserver(service.context, &callbacks) != GAKU_OK) return;
+		ctx->cameraRenderTrace = service;
+		ctx->cameraRenderTraceRegistered = true;
+	}
+
 	void MainThreadBeforeRenderTask(void* userData, int isNormalOuterFrame)
 	{
 		auto* ctx = static_cast<PluginContext*>(userData);
 		if (ctx && ctx->recorder && isNormalOuterFrame)
 		{
+			if (ctx->cameraRenderTraceRegistered && ctx->nativeLiveClock.WantsCameraPushTrace())
+			{
+				const auto& service = ctx->cameraRenderTrace;
+				ctx->nativeLiveClock.SetCameraPushCapability(
+					(service.getCapabilities(service.context) & GAKU_RENDER_COORD_CAP_PUSH_STATE) != 0);
+			}
 			ctx->recorder->OnBeforeRender();
 		}
 	}
@@ -795,6 +829,7 @@ namespace
 		QueryClockLazy(ctx, clk);
 		QueryAudioLazy(ctx, aud);
 		EnsureRenderFrameRegistered(ctx);
+		RegisterNativeCameraTrace(ctx);
 		if (ctx->autoTools)
 		{
 			ctx->autoTools->TryConnect();
@@ -823,6 +858,11 @@ namespace
 		if (ctx->autoTools)
 		{
 			ctx->autoTools->Shutdown();
+		}
+		if (ctx->cameraRenderTraceRegistered)
+		{
+			ctx->cameraRenderTrace.unregisterObserver(ctx->cameraRenderTrace.context);
+			ctx->cameraRenderTraceRegistered = false;
 		}
 		if (ctx->renderFrameRegistered && ctx->renderFrame.unregisterObserver)
 		{

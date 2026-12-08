@@ -10,6 +10,7 @@
 #include "../include/GakuPaths.h"
 #include "../include/GakuPlugin.h"
 #include "../include/GakuPluginMetadata.h"
+#include "../include/GakuRenderCoordination.h"
 #include "../include/GakuScreenshot.h"
 #include "../include/GakuWebPanel.h"
 
@@ -51,6 +52,15 @@ namespace
 	}
 
 #define EXPECT(cond) Check(static_cast<bool>(cond), #cond, __LINE__)
+
+	std::filesystem::path CandidateDllPath()
+	{
+		wchar_t executable[32768]{};
+		const DWORD size = GetModuleFileNameW(nullptr, executable, static_cast<DWORD>(std::size(executable)));
+		if (size == 0 || size >= std::size(executable)) return {};
+		const std::filesystem::path testExe(executable, executable + size);
+		return testExe.parent_path().parent_path() / L"native" / L"VideoExporter.dll";
+	}
 
 	struct TempDirGuard
 	{
@@ -495,6 +505,24 @@ namespace
 			EXPECT(!Clock::CanFinishAfterLiveEnd(last, {stopped.unityFrame, last.seconds - step}, step, ended));
 			EXPECT(!Clock::CanFinishAfterLiveEnd(last, stopped, 0.0, ended));
 		}
+	}
+
+	void TestNativeCameraPushCorrelation()
+	{
+		using Clock = VideoExporter::NativeLiveClock;
+		using Phase = Clock::CameraPushPhase;
+		const Clock::RenderedFrame capture{13295, 17.25};
+		const Clock::CameraPushSample postSeek{1, capture, 2660076, Phase::AfterSeek};
+		EXPECT(Clock::CameraPushMatchesCapture(postSeek, capture, 2660076));
+		EXPECT(!Clock::CameraPushMatchesCapture({}, capture, 2660076));
+		EXPECT(!Clock::CameraPushMatchesCapture({1, capture, 2660076, Phase::BeforeSeek}, capture, 2660076));
+		EXPECT(!Clock::CameraPushMatchesCapture({1, capture, 2660076, Phase::DuringSeek}, capture, 2660076));
+		EXPECT(!Clock::CameraPushMatchesCapture(postSeek, {13296, 17.25}, 2660076));
+		EXPECT(!Clock::CameraPushMatchesCapture(postSeek, {13295, 17.283333}, 2660076));
+		EXPECT(!Clock::CameraPushMatchesCapture(postSeek, capture, 99));
+		EXPECT(!Clock::CameraPushMatchesCapture(postSeek, capture, 0));
+		EXPECT(Clock::CameraPushMatchesCapture({1, {22, 0.0}, -3, Phase::AfterSeek}, {22, 0.0}, -3));
+		EXPECT(!Clock::CameraPushMatchesCapture({1, {0, 0.0}, -3, Phase::AfterSeek}, {0, 0.0}, -3));
 	}
 
 	void TestNativeLiveAudioAlignment()
@@ -1063,9 +1091,9 @@ namespace
 
 	void TestPluginDllAbiAndLazyServices()
 	{
-		// Verify compiled DLL exports and ABI lifecycle if build/native/VideoExporter.dll exists.
+		// Verify the DLL built beside this test's output directory, if present.
 		std::error_code ec;
-		const std::filesystem::path dllPath = std::filesystem::current_path() / L"build" / L"native" / L"VideoExporter.dll";
+		const std::filesystem::path dllPath = CandidateDllPath();
 		if (!std::filesystem::is_regular_file(dllPath, ec))
 		{
 			std::cout << "[INFO] Skipping DLL ABI load test (VideoExporter.dll not at " << VideoExporter::util::WideToUtf8(dllPath.wstring()) << ")\n";
@@ -1148,6 +1176,9 @@ namespace
 			std::unordered_map<std::string, std::vector<uint8_t>> services;
 			std::string registeredHotkeyId;
 			uint32_t registeredHotkeyVk{0};
+			GakuRenderCoordinationCallbacksV1 cameraTrace{};
+			uint32_t cameraTraceRegistrations{0};
+			uint32_t cameraTraceUnregistrations{0};
 		} hostState;
 
 		GakuHostApi host{};
@@ -1195,7 +1226,35 @@ namespace
 		MockScreenshotState mockSs;
 		GakuScreenshotServiceV1 ssTbl = mockSs.Service();
 		host.registerService(&hostState, GAKU_SERVICE_SCREENSHOT_CAPTURE, sizeof(ssTbl), &ssTbl);
+		GakuRenderCoordinationServiceV1 cameraTraceApi{};
+		cameraTraceApi.abiVersion = GAKU_RENDER_COORDINATION_VERSION;
+		cameraTraceApi.structSize = sizeof(cameraTraceApi);
+		cameraTraceApi.context = &hostState;
+		cameraTraceApi.getCapabilities = [](void*) -> uint32_t { return GAKU_RENDER_COORD_CAP_PUSH_STATE; };
+		cameraTraceApi.registerObserver = [](void* c, const GakuRenderCoordinationCallbacksV1* callbacks) -> GakuStatus {
+			auto* h = static_cast<HostState*>(c);
+			h->cameraTrace = *callbacks;
+			++h->cameraTraceRegistrations;
+			return GAKU_OK;
+		};
+		cameraTraceApi.unregisterObserver = [](void* c) -> GakuStatus {
+			auto* h = static_cast<HostState*>(c);
+			h->cameraTrace = {};
+			++h->cameraTraceUnregistrations;
+			return GAKU_OK;
+		};
+		host.registerService(&hostState, GAKU_SERVICE_RENDER_COORDINATION, sizeof(cameraTraceApi), &cameraTraceApi);
 		if (desc.onRuntimeReady) desc.onRuntimeReady(pluginState);
+		EXPECT(hostState.cameraTraceRegistrations == 1);
+		EXPECT(hostState.cameraTrace.abiVersion == GAKU_RENDER_COORDINATION_VERSION);
+		EXPECT(hostState.cameraTrace.structSize == sizeof(GakuRenderCoordinationCallbacksV1));
+		EXPECT(hostState.cameraTrace.onBeforePushCameraState == nullptr);
+		EXPECT(hostState.cameraTrace.onAfterPushCameraState != nullptr);
+		if (hostState.cameraTrace.onAfterPushCameraState)
+		{
+			// A push while no Native Live recording is armed needs no Unity access.
+			hostState.cameraTrace.onAfterPushCameraState(hostState.cameraTrace.userData, nullptr, &hostState);
+		}
 
 		GakuWebPanelServiceV1 wp{};
 		std::memcpy(&wp, hostState.services["videoexporter.web-panel/v1"].data(), sizeof(wp));
@@ -1209,6 +1268,8 @@ namespace
 		EXPECT(stJson.BoolPath("result.services.screenshot.available", false));
 
 		desc.shutdown(pluginState);
+		EXPECT(hostState.cameraTraceUnregistrations == 1);
+		EXPECT(hostState.cameraTrace.onAfterPushCameraState == nullptr);
 
 		// Verify gakuloader.plugins awareness: when gakumotion/gakuaudio are DISABLED/NOT_FOUND,
 		// VideoExporter logs a clear diagnostic and skips pointless queryService retries.
@@ -2204,7 +2265,7 @@ namespace
 
 		// 2. Compiled DLL test: verify lazy registration + unregister via VideoExporter.dll if built.
 		std::error_code ec;
-		const std::filesystem::path dllPath = std::filesystem::current_path() / L"build" / L"native" / L"VideoExporter.dll";
+		const std::filesystem::path dllPath = CandidateDllPath();
 		if (std::filesystem::is_regular_file(dllPath, ec))
 		{
 			HMODULE mod = LoadLibraryW(dllPath.c_str());
@@ -2276,6 +2337,7 @@ int main()
 	TestConfigNormalizationAndPersistence();
 	TestNativeLiveFrameRange();
 	TestNativeLiveEarlyEnd();
+	TestNativeCameraPushCorrelation();
 	TestNativeLiveAudioAlignment();
 	TestFfmpegProbe();
 	TestReal4kLockstepMp4WithAudioAndFilter();

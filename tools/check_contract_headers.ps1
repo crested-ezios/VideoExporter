@@ -24,6 +24,8 @@ $groups = @(
         Files = @(
             'GakuPlugin.h',
             'GakuPluginMetadata.h',
+            'GakuCamera.h',
+            'GakuRenderCoordination.h',
             'GakuLanguage.h',
             'GakuPaths.h',
             'GakuPaths.hpp',

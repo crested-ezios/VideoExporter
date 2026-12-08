@@ -79,6 +79,7 @@
   <ItemGroup>
     <ClInclude Include="include\GakuAudio.h" />
     <ClInclude Include="include\GakuAutoToolsRegistry.h" />
+    <ClInclude Include="include\GakuCamera.h" />
     <ClInclude Include="include\GakuLanguage.h" />
     <ClInclude Include="include\GakuLiveMusicClock.h" />
     <ClInclude Include="include\GakuMotionClock.h" />
@@ -86,6 +87,7 @@
     <ClInclude Include="include\GakuPaths.hpp" />
     <ClInclude Include="include\GakuPlugin.h" />
     <ClInclude Include="include\GakuPluginMetadata.h" />
+    <ClInclude Include="include\GakuRenderCoordination.h" />
     <ClInclude Include="include\GakuScreenshot.h" />
     <ClInclude Include="include\GakuWebPanel.h" />
     <ClInclude Include="src\CommonUtils.hpp" />
