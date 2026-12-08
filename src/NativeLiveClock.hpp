@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <type_traits>
@@ -19,6 +20,35 @@ namespace VideoExporter
 	{
 		double timeSeconds{0.0};
 		double durationSeconds{0.0};
+	};
+
+	struct NativeLiveFrameRange
+	{
+		double startSeconds{};
+		double endSeconds{};
+		uint32_t fps{};
+
+		uint64_t FrameCount() const noexcept
+		{
+			const double frames = (endSeconds - startSeconds) * fps;
+			if (!std::isfinite(frames) || startSeconds < 0.0 || frames <= 0.0 ||
+				frames >= static_cast<double>((std::numeric_limits<uint64_t>::max)()))
+				return 0;
+
+			// Keep exact n-frame intervals on the same grid when endpoint
+			// subtraction lands just above an integer due to floating point.
+			const double nearest = std::round(frames);
+			const double tolerance = 4.0 * std::numeric_limits<double>::epsilon() * endSeconds * fps;
+			const double count = std::abs(frames - nearest) <= tolerance ? nearest : std::ceil(frames);
+			return static_cast<uint64_t>((std::max)(1.0, count));
+		}
+
+		bool MatchesStart(double seconds) const noexcept
+		{
+			const double seek = static_cast<float>(startSeconds);
+			const double tolerance = (std::min)(0.02 / fps, std::abs(seek - startSeconds) + 1e-7);
+			return seconds < endSeconds && std::abs(seconds - startSeconds) <= tolerance;
+		}
 	};
 
 	// All managed calls and session mutations run on the Unity main thread.
@@ -53,23 +83,26 @@ namespace VideoExporter
 			Publish({target.seconds, target.duration});
 		}
 
-		bool Begin(double startSeconds, uint32_t fps, std::string& error)
+		bool Begin(const NativeLiveFrameRange& range, std::string& error)
 		{
 			Target target{};
-			if (!ready_ || !FindPlayingLive(target) || startSeconds >= target.duration || fps == 0)
+			if (!ready_ || !FindPlayingLive(target) || range.FrameCount() == 0 ||
+				range.endSeconds > target.duration)
 			{
-				error = "Native Live lockstep requires one playing 3D Live with a bound timeline.";
+				error = "The requested range is unavailable in the playing 3D Live.";
 				return false;
 			}
 
 			float timeScale{};
+			int unityFrame{};
 			previousCaptureDelta_ = getCaptureDelta_();
-			if (!Read(getTimeScale_, nullptr, timeScale) || timeScale != 1.0f || previousCaptureDelta_ != 0.0f)
+			if (!Read(getTimeScale_, nullptr, timeScale) || timeScale != 1.0f || previousCaptureDelta_ != 0.0f ||
+				!Read(getFrameCount_, nullptr, unityFrame) || unityFrame <= 0)
 			{
 				error = "Native Live lockstep requires Unity timeScale 1 and an available capture clock.";
 				return false;
 			}
-			step_ = 1.0f / static_cast<float>(fps);
+			step_ = 1.0f / static_cast<float>(range.fps);
 			presenterHandle_ = api_.newHandle(target.presenter, false);
 			directorHandle_ = api_.newHandle(target.director, false);
 			if (!presenterHandle_ || !directorHandle_ || !SetDirectorModes(target) || !SetMovieModes(target))
@@ -88,53 +121,59 @@ namespace VideoExporter
 				return false;
 			}
 
-			// The capture delta only applies from the next frame. This frame's
-			// Time.deltaTime is still the real one, and DirectorUpdate would
-			// advance a seek made now by that amount. TickPendingSeek seeks
-			// once Time.deltaTime equals the step.
-			startSeconds_ = static_cast<float>(startSeconds);
+			// Seek at the next frame's render boundary, once Unity is using
+			// the fixed delta and the frame's DirectorUpdate has run.
+			range_ = range;
+			beginFrame_ = static_cast<uint64_t>(unityFrame);
+			seekFrame_ = 0;
 			previousFrame_ = {};
 			hasPreviousFrame_ = false;
 			sessionReady_ = false;
 			seekPending_ = true;
 			seekWaitTicks_ = 0;
-			Publish({startSeconds_, target.duration});
+			Publish({range_.startSeconds, target.duration});
 			return true;
 		}
 
-		// Main thread, once per frame while a native Live recording is active.
-		// Returns false with error when the seek cannot be made.
-		bool TickPendingSeek(std::string& error)
+		// OnTick can still run if only the after-render callback is firing.
+		bool StartTimedOut() noexcept
 		{
-			if (!seekPending_) return true;
-			// Skip the frame Begin ran in: its deltaTime predates the capture delta.
-			if (++seekWaitTicks_ == 1) return true;
+			return seekPending_ && ++seekWaitTicks_ > 30;
+		}
+
+		// Immediately before outer rendering, after the normal timeline tick.
+		bool PrepareFrame(std::string& error)
+		{
+			if (!seekPending_ || seeking_) return true;
+			int unityFrame{};
 			float gameDelta{};
-			const double tolerance = static_cast<double>(step_) * 0.05 + 0.00001;
-			if (!Read(getDeltaTime_, nullptr, gameDelta) || !std::isfinite(gameDelta) ||
-				std::abs(gameDelta - step_) > tolerance)
-			{
-				if (seekWaitTicks_ > 30)
-				{
-					error = "Unity did not apply the fixed Live capture delta (deltaTime " +
-						std::to_string(gameDelta) + ", step " + std::to_string(step_) + ").";
-					return false;
-				}
+			if (!Read(getFrameCount_, nullptr, unityFrame) || unityFrame <= 0 ||
+				static_cast<uint64_t>(unityFrame) <= beginFrame_ ||
+				!Read(getDeltaTime_, nullptr, gameDelta) || !MatchesStep(gameDelta) || !HasCaptureDelta())
 				return true;
-			}
+
 			// The DMM 2026-11-08 dump shows set_TimelineTime seeks the master,
 			// evaluates it and resets the actor. Subsequent frames use the game
 			// graphs' normal GameTime tick. MotionDefinePlayerTimelineTrackLayerBehaviour.ProcessFrame
 			// passes the native duration to the actor graph that runs Swing.
 			void* presenter = GetHandle(presenterHandle_);
-			float start = static_cast<float>(startSeconds_);
+			void* director = GetHandle(directorHandle_);
+			float start = static_cast<float>(range_.startSeconds);
 			void* args[] = {&start};
-			if (!Alive(presenter) || !Invoke(setTimelineTime_, presenter, args))
+			// The seek may cause a nested render before the outer render hook
+			// has incremented its depth. Ignore that render until the seek ends.
+			seeking_ = true;
+			const bool sought = Alive(presenter) && Alive(director) &&
+				Master(Controller(presenter)) == director && Invoke(setTimelineTime_, presenter, args);
+			seeking_ = false;
+			double actual{};
+			if (!sought || !Read(getDirectorTime_, director, actual) || !range_.MatchesStart(actual))
 			{
-				error = "The Live presenter rejected the recording seek.";
+				error = "Could not pin the Native Live timeline to the requested first frame.";
 				return false;
 			}
 			seekPending_ = false;
+			seekFrame_ = static_cast<uint64_t>(unityFrame);
 			sessionReady_ = true;
 			return true;
 		}
@@ -146,11 +185,13 @@ namespace VideoExporter
 			void* director = GetHandle(directorHandle_);
 			int state{}, mode{}, unityFrame{};
 			double seconds{};
+			float gameDelta{};
 			if (!Alive(presenter) || !Alive(director) || Master(Controller(presenter)) != director ||
 				!Read(getDirectorState_, director, state) || state != kPlaying ||
 				!Read(getDirectorMode_, director, mode) || mode != kGameTime ||
 				!Read(getDirectorTime_, director, seconds) || !std::isfinite(seconds) ||
-				!Read(getFrameCount_, nullptr, unityFrame) || unityFrame <= 0 || !HasCaptureDelta())
+				!Read(getFrameCount_, nullptr, unityFrame) || unityFrame <= 0 || !HasCaptureDelta() ||
+				!Read(getDeltaTime_, nullptr, gameDelta) || !MatchesStep(gameDelta))
 			{
 				error = "The playing Live or its capture clock changed during recording.";
 				return FrameStatus::Error;
@@ -158,24 +199,21 @@ namespace VideoExporter
 
 			const auto frame = static_cast<uint64_t>(unityFrame);
 			if (hasPreviousFrame_ && frame == previousFrame_.unityFrame) return FrameStatus::Wait;
-			const double tolerance = static_cast<double>(step_) * 0.05 + 0.00001;
 			if (hasPreviousFrame_)
 			{
-				float gameDelta{};
-				if (!Read(getDeltaTime_, nullptr, gameDelta) || !std::isfinite(gameDelta) ||
-					std::abs(gameDelta - step_) > tolerance || frame != previousFrame_.unityFrame + 1 ||
-					std::abs(seconds - previousFrame_.seconds - step_) > tolerance)
+				const double expected = range_.startSeconds + static_cast<double>(frame - seekFrame_) * step_;
+				if (frame != previousFrame_.unityFrame + 1 || seconds >= range_.endSeconds ||
+					!MatchesStep(seconds - previousFrame_.seconds) || std::abs(seconds - expected) > StepTolerance())
 				{
 					error = "Live lockstep lost frame continuity at Unity frame " + std::to_string(frame) +
 						" (timeline delta " + std::to_string(seconds - previousFrame_.seconds) + ").";
 					return FrameStatus::Error;
 				}
 			}
-			else if (std::abs(seconds - startSeconds_) > tolerance &&
-				std::abs(seconds - startSeconds_ - step_) > tolerance)
+			else if (frame != seekFrame_ || !range_.MatchesStart(seconds))
 			{
 				error = "The first rendered Live frame missed the requested timeline start (director " +
-					std::to_string(seconds) + ", start " + std::to_string(startSeconds_) + ", step " +
+					std::to_string(seconds) + ", start " + std::to_string(range_.startSeconds) + ", step " +
 					std::to_string(step_) + ").";
 				return FrameStatus::Error;
 			}
@@ -552,6 +590,13 @@ namespace VideoExporter
 			return std::abs(getCaptureDelta_() - step_) <= 0.0000001f;
 		}
 
+		bool MatchesStep(double delta) const noexcept
+		{
+			return std::abs(delta - step_) <= StepTolerance();
+		}
+
+		double StepTolerance() const noexcept { return static_cast<double>(step_) * 0.05 + 0.00001; }
+
 		void* GetHandle(void* handle) const { return handle ? api_.getHandleTarget(handle) : nullptr; }
 
 		void FreeHandle(void*& handle) const
@@ -606,8 +651,11 @@ namespace VideoExporter
 		bool captureDeltaAcquired_{};
 		bool sessionReady_{};
 		bool seekPending_{};
+		bool seeking_{};
 		int seekWaitTicks_{};
-		double startSeconds_{};
+		uint64_t beginFrame_{};
+		uint64_t seekFrame_{};
+		NativeLiveFrameRange range_{};
 		RenderedFrame previousFrame_{};
 		bool hasPreviousFrame_{};
 		mutable std::mutex snapshotMutex_;

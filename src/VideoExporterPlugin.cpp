@@ -331,6 +331,15 @@ namespace
 		}
 	}
 
+	void MainThreadBeforeRenderTask(void* userData, int isNormalOuterFrame)
+	{
+		auto* ctx = static_cast<PluginContext*>(userData);
+		if (ctx && ctx->recorder && isNormalOuterFrame)
+		{
+			ctx->recorder->OnBeforeRender();
+		}
+	}
+
 	void EnsureRenderFrameRegistered(PluginContext* ctx)
 	{
 		if (!ctx || !ctx->host.queryService || !ctx->recorder) return;
@@ -367,7 +376,7 @@ namespace
 			GAKU_SERVICE_VERSION,
 			sizeof(GakuRenderFrameBinding),
 			"videoexporter.render-frame",
-			nullptr,
+			&MainThreadBeforeRenderTask,
 			&MainThreadAfterRenderTask,
 			ctx
 		};

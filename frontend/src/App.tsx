@@ -322,6 +322,16 @@ export function App() {
             <AlertDescription className="break-words">{actionError || status.lastError}</AlertDescription>
           </Alert>
         )}
+        {status.audioWarning && (
+          <Alert variant="warning" data-testid="audio-warning">
+            <RiErrorWarningFill className="size-4" aria-hidden="true" />
+            <AlertTitle>{t(language, 'audioWarningTitle')}</AlertTitle>
+            <AlertDescription className="break-words">
+              {status.audioOmitted && status.phase !== 'error' && <p>{t(language, 'audioOmitted')}</p>}
+              <p>{status.audioWarning}</p>
+            </AlertDescription>
+          </Alert>
+        )}
         {actionNotice && !actionError && (
           <Alert variant="info">
             <RiCheckboxCircleFill className="size-4" />

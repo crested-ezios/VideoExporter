@@ -116,6 +116,7 @@ namespace VideoExporter
 		std::string lastOutputPath;
 		std::string lastError;
 		std::string audioWarning;
+		bool audioOmitted{false};
 	};
 
 	class VideoRecorder
@@ -410,6 +411,7 @@ namespace VideoExporter
 			ringOverflowStalls_ = 0;
 			lastError_.clear();
 			audioWarning_.clear();
+			audioOmitted_ = false;
 			phaseMessage_ = "正在准备录制会话";
 			sessionConfig_ = config_;
 			sessionProbe_ = probe;
@@ -521,10 +523,9 @@ namespace VideoExporter
 
 			if (isNativeLive)
 			{
-				std::string seekError;
-				if (!host_.nativeLiveClock->TickPendingSeek(seekError))
+				if (host_.nativeLiveClock->StartTimedOut())
 				{
-					FinishRecordingCapture(true, true, seekError);
+					FinishRecordingCapture(true, true, "Could not start Native Live capture at the render boundary.");
 					return;
 				}
 				if ((host_.isRenderFrameHookUnavailable && host_.isRenderFrameHookUnavailable()) ||
@@ -583,6 +584,17 @@ namespace VideoExporter
 				}
 			}
 			TickActiveRecording();
+		}
+
+		void OnBeforeRender()
+		{
+			{
+				std::lock_guard<std::mutex> lock(stateMutex_);
+				if (phase_ != RecorderPhase::Recording || !activeNativeLive_ || pendingStop_) return;
+			}
+			std::string error;
+			if (!host_.nativeLiveClock->PrepareFrame(error))
+				FinishRecordingCapture(true, true, error);
 		}
 
 		// Must be called on the Unity main thread after actor pose/face updates
@@ -734,6 +746,7 @@ namespace VideoExporter
 			s.lastOutputPath = lastOutputPath_;
 			s.lastError = lastError_;
 			s.audioWarning = audioWarning_;
+			s.audioOmitted = audioOmitted_;
 
 			if (phase_ == RecorderPhase::Recording || phase_ == RecorderPhase::PostProcessing)
 			{
@@ -814,12 +827,15 @@ namespace VideoExporter
 			}
 		}
 
-		void SetAudioWarning(const std::string& message)
+		enum class AudioWarningImpact { DryBgm, VideoOnly };
+
+		void SetAudioWarning(const std::string& message, AudioWarningImpact impact)
 		{
 			{
 				std::lock_guard<std::mutex> lock(stateMutex_);
 				if (!audioWarning_.empty()) audioWarning_ += " ";
 				audioWarning_ += message;
+				audioOmitted_ |= impact == AudioWarningImpact::VideoOnly;
 			}
 			Log(GAKU_LOG_WARNING, "[VideoExporter] " + message);
 		}
@@ -831,7 +847,7 @@ namespace VideoExporter
 				GakuLiveMusicSourceServiceV1 service{};
 				if (!host_.queryLiveMusicSource || !host_.queryLiveMusicSource(service))
 				{
-					SetAudioWarning("Native Live audio unavailable: GakuAudio Live music source service is missing.");
+					SetAudioWarning("The GakuAudio Live music source service is missing.", AudioWarningImpact::VideoOnly);
 					return;
 				}
 				char error[256]{};
@@ -839,8 +855,8 @@ namespace VideoExporter
 				if (status != GAKU_OK || !audio.source.format)
 				{
 					audio = {};
-					SetAudioWarning("Native Live audio unavailable: " +
-						(error[0] ? SafeCString(error, sizeof(error)) : "GakuAudio returned no source data."));
+					SetAudioWarning(error[0] ? SafeCString(error, sizeof(error)) : "GakuAudio returned no source data.",
+						AudioWarningImpact::VideoOnly);
 					return;
 				}
 				const auto& source = audio.source;
@@ -866,7 +882,7 @@ namespace VideoExporter
 			catch (const std::exception& ex)
 			{
 				audio = {};
-				SetAudioWarning(std::string("Native Live audio unavailable: ") + ex.what());
+				SetAudioWarning(ex.what(), AudioWarningImpact::VideoOnly);
 			}
 		}
 
@@ -917,6 +933,7 @@ namespace VideoExporter
 			double startSeconds = 0.0;
 			uint64_t computedTargetFrames = 0;
 			bool useNativeLive = false;
+			NativeLiveFrameRange nativeRange;
 			if (isLockstep)
 			{
 				const bool hasLoadedMotionTrack = host_.queryClock && host_.queryClock(clk) &&
@@ -946,25 +963,30 @@ namespace VideoExporter
 					useNativeLive = true;
 				}
 
+				double endSeconds = duration;
 				if (cfg.recordingMode == "lockstep_range")
 				{
 					startSeconds = (std::max)(0.0, cfg.rangeStartSeconds);
-					const double endSeconds = (std::min)(cfg.rangeEndSeconds, duration);
+					endSeconds = (std::min)(cfg.rangeEndSeconds, duration);
 					if (endSeconds <= startSeconds)
 					{
 						failStart("区间录制起止时间无效");
 						return;
 					}
-					const double dur = endSeconds - startSeconds;
-					computedTargetFrames = static_cast<uint64_t>(
-						(std::max<int64_t>)(1, std::llround(dur * static_cast<double>(cfg.fps))));
+				}
+				if (useNativeLive)
+				{
+					nativeRange = {startSeconds, endSeconds, cfg.fps};
+					computedTargetFrames = nativeRange.FrameCount();
+					if (computedTargetFrames == 0)
+					{
+						failStart("The requested Native Live range has no valid capture frames.");
+						return;
+					}
 				}
 				else
-				{
-					startSeconds = 0.0;
-					computedTargetFrames = static_cast<uint64_t>(
-						(std::max<int64_t>)(1, std::llround(duration * static_cast<double>(cfg.fps))));
-				}
+					computedTargetFrames = static_cast<uint64_t>((std::max<int64_t>)(1,
+						std::llround((endSeconds - startSeconds) * static_cast<double>(cfg.fps))));
 			}
 
 			AudioTrackInfo audioInfo{};
@@ -1095,6 +1117,7 @@ namespace VideoExporter
 				activeLockstep_ = isLockstep;
 				activeNativeLive_ = useNativeLive;
 				firstLiveFrameSeconds_ = 0.0;
+				nativeRangeEndSeconds_ = nativeRange.endSeconds;
 				nativeAudio_ = std::move(nativeAudio);
 				leaseId_ = leaseId;
 				leaseHeld_ = leaseHeld;
@@ -1141,7 +1164,7 @@ namespace VideoExporter
 				std::string error;
 				try
 				{
-					if (!host_.nativeLiveClock->Begin(startSeconds, cfg.fps, error))
+					if (!host_.nativeLiveClock->Begin(nativeRange, error))
 					{
 						FinishRecordingCapture(true, true, error);
 						return;
@@ -1678,13 +1701,16 @@ namespace VideoExporter
 			ReadLiveDecodedWav(temps.decoded, audio);
 		}
 
-		void PrepareNativePostAudio(PostProcessOptions& opts, NativeLiveAudio& audio, double firstFrame,
+		void PrepareNativePostAudio(PostProcessOptions& opts, NativeLiveAudio& audio, double firstFrame, double rangeEnd,
 			const NativeAudioFiles& temps)
 		{
 			try
 			{
 				if (audio.source.format == GAKU_LIVE_MUSIC_UNITYFS)
 					DecodeLiveBundle(audio, temps);
+				// A partial final video frame still occupies one encoded tick.
+				// Pad that fraction with silence past the requested range end.
+				audio.source.timelineEndSeconds = (std::min)(audio.source.timelineEndSeconds, rangeEnd);
 				AlignLiveAudio(audio, firstFrame, opts.audio.recordedDurationSeconds, temps.aligned, cancelRequested_);
 				const auto& source = audio.source;
 				const double sampleAtFirstFrame = LiveSourceFrame(source, firstFrame);
@@ -1699,7 +1725,7 @@ namespace VideoExporter
 			catch (const std::exception& ex)
 			{
 				if (!cancelRequested_.load(std::memory_order_acquire))
-					SetAudioWarning(std::string("Native Live audio unavailable: ") + ex.what());
+					SetAudioWarning(ex.what(), AudioWarningImpact::VideoOnly);
 				return;
 			}
 
@@ -1713,7 +1739,8 @@ namespace VideoExporter
 			}
 			catch (const std::exception& ex)
 			{
-				SetAudioWarning(std::string("Native Live audio effect baking failed; using dry BGM. ") + ex.what());
+				SetAudioWarning(std::string("Could not bake Native Live audio effects. Using dry BGM. ") + ex.what(),
+					AudioWarningImpact::DryBgm);
 			}
 		}
 
@@ -1742,7 +1769,8 @@ namespace VideoExporter
 			}
 			else
 			{
-				SetAudioWarning("Native Live audio effect baking failed; using dry BGM. " + SafeCString(error, sizeof(error)));
+				SetAudioWarning("Could not bake Native Live audio effects. Using dry BGM. " + SafeCString(error, sizeof(error)),
+					AudioWarningImpact::DryBgm);
 			}
 		}
 
@@ -1762,6 +1790,7 @@ namespace VideoExporter
 			AudioTrackInfo audioInfo;
 			NativeLiveAudio nativeAudio;
 			double firstLiveFrame = 0.0;
+			double nativeRangeEnd = 0.0;
 			uint64_t captured = 0;
 			double elapsedSec = 0.0;
 			std::thread writerToJoin;
@@ -1804,6 +1833,7 @@ namespace VideoExporter
 				audioInfo = audioInfo_;
 				nativeAudio = std::move(nativeAudio_);
 				firstLiveFrame = firstLiveFrameSeconds_;
+				nativeRangeEnd = nativeRangeEndSeconds_;
 				writerToJoin = std::move(writerThread_);
 
 				if (abortEarly && isError)
@@ -1857,6 +1887,7 @@ namespace VideoExporter
 				audioInfo,
 				nativeAudio = std::move(nativeAudio),
 				firstLiveFrame,
+				nativeRangeEnd,
 				captured,
 				hasAudioService,
 				audioService]() mutable {
@@ -1913,7 +1944,7 @@ namespace VideoExporter
 				if (nativeAudio.source.format)
 				{
 					nativeTemps.emplace(tempWavPath);
-					PrepareNativePostAudio(postOpts, nativeAudio, firstLiveFrame, *nativeTemps);
+					PrepareNativePostAudio(postOpts, nativeAudio, firstLiveFrame, nativeRangeEnd, *nativeTemps);
 					nativeAudio = {};
 				}
 
@@ -1928,7 +1959,7 @@ namespace VideoExporter
 					}
 					else
 					{
-						SetAudioWarning("Native Live audio mux failed; retrying video-only. " + postErr);
+						SetAudioWarning("Could not mux Native Live audio. " + postErr, AudioWarningImpact::VideoOnly);
 						postOpts.alignedLiveAudio = false;
 						postOpts.audio.hasAudio = false;
 						postOk = FfmpegPipeline::RunPostProcess(postOpts, probe, &cancelRequested_, postErr);
@@ -1974,6 +2005,7 @@ namespace VideoExporter
 		std::string lastOutputPath_;
 		std::string lastError_;
 		std::string audioWarning_;
+		bool audioOmitted_{false};
 
 		RecorderConfig sessionConfig_;
 		FfmpegProbeResult sessionProbe_;
@@ -1987,6 +2019,7 @@ namespace VideoExporter
 		bool activeLockstep_{false};
 		bool activeNativeLive_{false};
 		double firstLiveFrameSeconds_{0.0};
+		double nativeRangeEndSeconds_{0.0};
 		NativeLiveAudio nativeAudio_;
 		uint64_t leaseId_{0};
 		bool leaseHeld_{false};

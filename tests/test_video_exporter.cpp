@@ -446,6 +446,28 @@ namespace
 		EXPECT(loaded.crf == 15);
 	}
 
+	void TestNativeLiveFrameRange()
+	{
+		const VideoExporter::NativeLiveFrameRange full{0.0, 2.0, 60};
+		EXPECT(full.FrameCount() == 120);
+		EXPECT(full.MatchesStart(0.0));
+		EXPECT(!full.MatchesStart(1.0 / 60));
+
+		const VideoExporter::NativeLiveFrameRange range{40.1, 40.1 + 12.0 / 60, 60};
+		EXPECT(range.FrameCount() == 12);
+		EXPECT(range.MatchesStart(static_cast<float>(range.startSeconds)));
+		EXPECT(!range.MatchesStart(range.startSeconds + 1.0 / 60));
+		EXPECT(!range.MatchesStart(range.startSeconds - 1.0 / 60));
+		EXPECT(!range.MatchesStart(range.endSeconds));
+
+		const VideoExporter::NativeLiveFrameRange fractional{10.0, 10.011, 120};
+		EXPECT(fractional.FrameCount() == 2);
+		const VideoExporter::NativeLiveFrameRange subFrame{10.0, 10.001, 120};
+		EXPECT(subFrame.FrameCount() == 1);
+		const VideoExporter::NativeLiveFrameRange empty{10.0, 10.0, 120};
+		EXPECT(empty.FrameCount() == 0);
+	}
+
 	void TestNativeLiveAudioAlignment()
 	{
 		TempDirGuard temp(L"VideoExporterLiveAudio");
@@ -1289,7 +1311,8 @@ namespace
 				{
 					sawMotionDiag = true;
 				}
-				if (line.find("gakuaudio") != std::string::npos && line.find("offline DSP audio baking skipped") != std::string::npos)
+				if (line.find("gakuaudio") != std::string::npos &&
+					line.find("native Live audio and offline DSP baking unavailable") != std::string::npos)
 				{
 					sawAudioDiag = true;
 				}
@@ -2222,6 +2245,7 @@ int main()
 {
 	std::cout << "Running VideoExporter unit and real 4K FFmpeg E2E tests...\n";
 	TestConfigNormalizationAndPersistence();
+	TestNativeLiveFrameRange();
 	TestNativeLiveAudioAlignment();
 	TestFfmpegProbe();
 	TestReal4kLockstepMp4WithAudioAndFilter();

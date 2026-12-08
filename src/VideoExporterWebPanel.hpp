@@ -218,6 +218,7 @@ namespace VideoExporter::webpanel
 			out += ",\"lastOutputPath\":" + util::JString(s.lastOutputPath);
 			out += ",\"lastError\":" + util::JString(s.lastError);
 			out += ",\"audioWarning\":" + util::JString(s.audioWarning);
+			out += s.audioOmitted ? ",\"audioOmitted\":true" : ",\"audioOmitted\":false";
 			out += "}";
 			return out;
 		}
