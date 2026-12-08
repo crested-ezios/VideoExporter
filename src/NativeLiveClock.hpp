@@ -190,17 +190,21 @@ namespace VideoExporter
 			const bool sought = Alive(presenter) && Alive(director) &&
 				Master(Controller(presenter)) == director && Invoke(setTimelineTime_, presenter, args);
 			seeking_ = false;
-			trace = before + "\n" + DescribeFrame("after-seek");
 			double actual{};
-			if (!sought || !Read(getDirectorTime_, director, actual) || !range_.MatchesStart(actual))
+			const bool pinned = sought && Read(getDirectorTime_, director, actual) && range_.MatchesStart(actual);
+			if (pinned)
 			{
-				error = "Could not pin the Native Live timeline to the requested first frame.";
-				return false;
+				seekPending_ = false;
+				seekFrame_ = static_cast<uint64_t>(unityFrame);
+				sessionReady_ = true;
 			}
-			seekPending_ = false;
-			seekFrame_ = static_cast<uint64_t>(unityFrame);
-			sessionReady_ = true;
-			return true;
+			try
+			{
+				trace = before + "\n" + DescribeFrame("after-seek");
+			}
+			catch (...) {} // Diagnostic allocations must not repeat a seek.
+			if (!pinned) error = "Could not pin the Native Live timeline to the requested first frame.";
+			return pinned;
 		}
 
 		FrameStatus GetRenderedFrame(RenderedFrame& out, std::string& error)
@@ -265,7 +269,7 @@ namespace VideoExporter
 		}
 
 		// Only called at the seek boundary and around the first three captures.
-		std::string DescribeFrame(const char* phase) const
+		std::string DescribeFrame(const char* phase) const noexcept try
 		{
 			int unityFrame{};
 			double seconds{};
@@ -311,6 +315,10 @@ namespace VideoExporter
 				if (Read(getVideoTime_, videos[i], movieTime)) trace += " time=" + std::to_string(movieTime);
 			}
 			return trace;
+		}
+		catch (...)
+		{
+			return {};
 		}
 
 		void CommitFrame(const RenderedFrame& frame)

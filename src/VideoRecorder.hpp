@@ -594,7 +594,7 @@ namespace VideoExporter
 			}
 			std::string error, trace;
 			const bool prepared = host_.nativeLiveClock->PrepareFrame(error, trace);
-			if (!trace.empty()) Log(GAKU_LOG_INFO, trace);
+			LogNativeLiveTrace(trace);
 			if (!prepared) FinishRecordingCapture(true, true, error);
 		}
 
@@ -1569,7 +1569,7 @@ namespace VideoExporter
 			char errBuf[256]{};
 
 			const bool traceVisual = isNativeLive && capturedFrames_.load(std::memory_order_relaxed) < 3;
-			if (traceVisual) Log(GAKU_LOG_INFO, host_.nativeLiveClock->DescribeFrame("after-render-before-offscreen"));
+			if (traceVisual) LogNativeLiveVisual("after-render-before-offscreen");
 			const GakuStatus capStatus = ss.captureFrameImmediate(
 				ss.context, &req, slot.data.data(), slot.data.size(), &info, errBuf, sizeof(errBuf));
 			if (capStatus != GAKU_OK)
@@ -1581,8 +1581,7 @@ namespace VideoExporter
 			}
 			if (isNativeLive)
 			{
-				if (traceVisual) Log(GAKU_LOG_INFO, host_.nativeLiveClock->DescribeFrame("after-offscreen") +
-					" screenshotFrame=" + std::to_string(info.unityFrame));
+				if (traceVisual) LogNativeLiveVisual("after-offscreen", info.unityFrame);
 				if (info.unityFrame != 0 && info.unityFrame != liveFrame.unityFrame)
 				{
 					FinishRecordingCapture(true, true, "ScreenshotManager returned a frame from outside the Live capture tick.");
@@ -1600,6 +1599,27 @@ namespace VideoExporter
 				host_.nativeLiveClock->CommitFrame(liveFrame);
 			}
 			CommitCapturedFrame(writeIndex, cfg, info, isLockstep, clk, leaseId, targetFrames, snap.evaluatedFrameSerial);
+		}
+
+		void LogNativeLiveTrace(const std::string& message) const noexcept
+		{
+			try
+			{
+				if (!message.empty()) Log(GAKU_LOG_INFO, message);
+			}
+			catch (...) {} // A logging failure must not interrupt the capture callback.
+		}
+
+		void LogNativeLiveVisual(const char* phase, std::optional<uint64_t> screenshotFrame = {}) const noexcept
+		{
+			try
+			{
+				auto message = host_.nativeLiveClock->DescribeFrame(phase);
+				if (message.empty()) return;
+				if (screenshotFrame) message += " screenshotFrame=" + std::to_string(*screenshotFrame);
+				LogNativeLiveTrace(message);
+			}
+			catch (...) {} // Keep diagnostic formatting off the capture failure path.
 		}
 
 		void WriterLoop()
