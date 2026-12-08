@@ -592,9 +592,10 @@ namespace VideoExporter
 				std::lock_guard<std::mutex> lock(stateMutex_);
 				if (phase_ != RecorderPhase::Recording || !activeNativeLive_ || pendingStop_) return;
 			}
-			std::string error;
-			if (!host_.nativeLiveClock->PrepareFrame(error))
-				FinishRecordingCapture(true, true, error);
+			std::string error, trace;
+			const bool prepared = host_.nativeLiveClock->PrepareFrame(error, trace);
+			if (!trace.empty()) Log(GAKU_LOG_INFO, trace);
+			if (!prepared) FinishRecordingCapture(true, true, error);
 		}
 
 		// Must be called on the Unity main thread after actor pose/face updates
@@ -1531,6 +1532,14 @@ namespace VideoExporter
 				const auto result = host_.nativeLiveClock->GetRenderedFrame(liveFrame, error);
 				if (result == NativeLiveClock::FrameStatus::Error)
 					FinishRecordingCapture(true, true, error);
+				if (result == NativeLiveClock::FrameStatus::Ended)
+				{
+					const auto captured = capturedFrames_.load(std::memory_order_acquire);
+					const std::string frames = std::to_string(captured) + "/" + std::to_string(targetFrames);
+					Log(GAKU_LOG_INFO, "[VideoExporter] Native Live ended at timeline=" + std::to_string(liveFrame.seconds) +
+						" unityFrame=" + std::to_string(liveFrame.unityFrame) + " captured=" + frames);
+					FinishRecordingCapture(false, false, "", "Live 已结束，保留 " + frames + " 帧");
+				}
 				if (result != NativeLiveClock::FrameStatus::Ready) return;
 			}
 			else if (!EvaluateLockstepGate(clk, leaseId, isLockstep, lastSerial, sawPlaying, targetFrames, captureStart, snap))
@@ -1559,6 +1568,8 @@ namespace VideoExporter
 			info.structSize = sizeof(info);
 			char errBuf[256]{};
 
+			const bool traceVisual = isNativeLive && capturedFrames_.load(std::memory_order_relaxed) < 3;
+			if (traceVisual) Log(GAKU_LOG_INFO, host_.nativeLiveClock->DescribeFrame("after-render-before-offscreen"));
 			const GakuStatus capStatus = ss.captureFrameImmediate(
 				ss.context, &req, slot.data.data(), slot.data.size(), &info, errBuf, sizeof(errBuf));
 			if (capStatus != GAKU_OK)
@@ -1570,6 +1581,8 @@ namespace VideoExporter
 			}
 			if (isNativeLive)
 			{
+				if (traceVisual) Log(GAKU_LOG_INFO, host_.nativeLiveClock->DescribeFrame("after-offscreen") +
+					" screenshotFrame=" + std::to_string(info.unityFrame));
 				if (info.unityFrame != 0 && info.unityFrame != liveFrame.unityFrame)
 				{
 					FinishRecordingCapture(true, true, "ScreenshotManager returned a frame from outside the Live capture tick.");
@@ -1774,7 +1787,8 @@ namespace VideoExporter
 			}
 		}
 
-		void FinishRecordingCapture(bool abortEarly, bool isError, const std::string& errorMessage)
+		void FinishRecordingCapture(bool abortEarly, bool isError, const std::string& errorMessage,
+			std::string completionMessage = {})
 		{
 			GakuMotionClockServiceV1 clk{};
 			bool releaseLease = false;
@@ -1878,6 +1892,7 @@ namespace VideoExporter
 				abortEarly,
 				isError,
 				errorMessage,
+				completionMessage = std::move(completionMessage),
 				cfg,
 				probe,
 				resolvedCodec,
@@ -1974,7 +1989,7 @@ namespace VideoExporter
 					phase_ = RecorderPhase::Completed;
 					lastOutputPath_ = util::WideToUtf8(finalOutputPath.wstring());
 					lastError_.clear();
-					phaseMessage_ = "导出完成";
+					phaseMessage_ = completionMessage.empty() ? "导出完成" : std::move(completionMessage);
 					Log(GAKU_LOG_INFO, "[VideoExporter] Exported video: " + lastOutputPath_);
 				}
 				else

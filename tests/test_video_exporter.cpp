@@ -468,6 +468,35 @@ namespace
 		EXPECT(empty.FrameCount() == 0);
 	}
 
+	void TestNativeLiveEarlyEnd()
+	{
+		using Clock = VideoExporter::NativeLiveClock;
+		const Clock::PlaybackEndFlags ended{true, true, false, false};
+		const double step = 1.0 / 30.0;
+		const VideoExporter::NativeLiveFrameRange entire{0.0, 102.428793, 30};
+		const VideoExporter::NativeLiveFrameRange tail{101.5, 102.428793, 30};
+		EXPECT(entire.FrameCount() == 3073);
+		EXPECT(tail.FrameCount() == 28);
+		for (const auto& range : {entire, tail})
+		{
+			const uint64_t captured = range.FrameCount() - 11;
+			const Clock::RenderedFrame last{1000 + captured - 1, range.startSeconds + (captured - 1) * step};
+			const Clock::RenderedFrame stopped{last.unityFrame + 1, last.seconds + step};
+			EXPECT(Clock::CanFinishAfterLiveEnd(last, stopped, step, ended));
+			EXPECT(Clock::CanFinishAfterLiveEnd(last, {stopped.unityFrame, last.seconds}, step, ended));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, stopped, step, {true, false, false, false}));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, stopped, step, {true, true, true, false}));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, stopped, step, {true, true, false, true}));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, stopped, step, {}));
+			EXPECT(!Clock::CanFinishAfterLiveEnd({}, stopped, step, ended));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, {last.unityFrame, last.seconds}, step, ended));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, {stopped.unityFrame + 1, stopped.seconds}, step, ended));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, {stopped.unityFrame, range.endSeconds}, step, ended));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, {stopped.unityFrame, last.seconds - step}, step, ended));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, stopped, 0.0, ended));
+		}
+	}
+
 	void TestNativeLiveAudioAlignment()
 	{
 		TempDirGuard temp(L"VideoExporterLiveAudio");
@@ -2246,6 +2275,7 @@ int main()
 	std::cout << "Running VideoExporter unit and real 4K FFmpeg E2E tests...\n";
 	TestConfigNormalizationAndPersistence();
 	TestNativeLiveFrameRange();
+	TestNativeLiveEarlyEnd();
 	TestNativeLiveAudioAlignment();
 	TestFfmpegProbe();
 	TestReal4kLockstepMp4WithAudioAndFilter();

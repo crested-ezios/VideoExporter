@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -62,7 +63,28 @@ namespace VideoExporter
 			double seconds{0.0};
 		};
 
-		enum class FrameStatus { Ready, Wait, Error };
+		enum class FrameStatus { Ready, Wait, Ended, Error };
+
+		struct PlaybackEndFlags
+		{
+			bool started{};
+			bool ended{};
+			bool paused{};
+			bool skipped{};
+		};
+
+		static bool CanFinishAfterLiveEnd(const RenderedFrame& previous, const RenderedFrame& stopped,
+			double step, const PlaybackEndFlags& flags) noexcept
+		{
+			if (!flags.started || !flags.ended || flags.paused || flags.skipped || previous.unityFrame == 0 ||
+				stopped.unityFrame <= previous.unityFrame || stopped.unityFrame - previous.unityFrame != 1 ||
+				!std::isfinite(step) || step <= 0.0)
+				return false;
+			// The stopped director may hold the last time or take one more fixed step.
+			const double advance = stopped.seconds - previous.seconds;
+			const double tolerance = step * 0.05 + 0.00001;
+			return std::isfinite(advance) && advance >= -tolerance && advance <= step + tolerance;
+		}
 
 		NativeLiveSnapshot GetSnapshot() const
 		{
@@ -111,6 +133,7 @@ namespace VideoExporter
 				End();
 				return false;
 			}
+			BindSessionEnd(target.presenter);
 			setCaptureDelta_(step_);
 			captureDeltaAcquired_ = (HasCaptureDelta());
 			if (!captureDeltaAcquired_)
@@ -142,7 +165,7 @@ namespace VideoExporter
 		}
 
 		// Immediately before outer rendering, after the normal timeline tick.
-		bool PrepareFrame(std::string& error)
+		bool PrepareFrame(std::string& error, std::string& trace)
 		{
 			if (!seekPending_ || seeking_) return true;
 			int unityFrame{};
@@ -162,10 +185,12 @@ namespace VideoExporter
 			void* args[] = {&start};
 			// The seek may cause a nested render before the outer render hook
 			// has incremented its depth. Ignore that render until the seek ends.
+			const std::string before = DescribeFrame("before-seek");
 			seeking_ = true;
 			const bool sought = Alive(presenter) && Alive(director) &&
 				Master(Controller(presenter)) == director && Invoke(setTimelineTime_, presenter, args);
 			seeking_ = false;
+			trace = before + "\n" + DescribeFrame("after-seek");
 			double actual{};
 			if (!sought || !Read(getDirectorTime_, director, actual) || !range_.MatchesStart(actual))
 			{
@@ -183,17 +208,34 @@ namespace VideoExporter
 			if (!sessionReady_) return FrameStatus::Wait;
 			void* presenter = GetHandle(presenterHandle_);
 			void* director = GetHandle(directorHandle_);
-			int state{}, mode{}, unityFrame{};
-			double seconds{};
-			float gameDelta{};
-			if (!Alive(presenter) || !Alive(director) || Master(Controller(presenter)) != director ||
-				!Read(getDirectorState_, director, state) || state != kPlaying ||
-				!Read(getDirectorMode_, director, mode) || mode != kGameTime ||
-				!Read(getDirectorTime_, director, seconds) || !std::isfinite(seconds) ||
-				!Read(getFrameCount_, nullptr, unityFrame) || unityFrame <= 0 || !HasCaptureDelta() ||
-				!Read(getDeltaTime_, nullptr, gameDelta) || !MatchesStep(gameDelta))
+			int state{-1}, mode{-1}, unityFrame{};
+			double seconds = std::numeric_limits<double>::quiet_NaN();
+			float gameDelta = std::numeric_limits<float>::quiet_NaN();
+			const bool sameDirector = Alive(presenter) && Alive(director) && Master(Controller(presenter)) == director;
+			const bool directorReadable = sameDirector && Read(getDirectorState_, director, state) &&
+				Read(getDirectorMode_, director, mode) && Read(getDirectorTime_, director, seconds) && std::isfinite(seconds);
+			const bool clockReadable = Read(getFrameCount_, nullptr, unityFrame) && unityFrame > 0 &&
+				Read(getDeltaTime_, nullptr, gameDelta);
+			const bool fixedStep = clockReadable && HasCaptureDelta() && MatchesStep(gameDelta);
+			if (!directorReadable || mode != kGameTime || !fixedStep || state != kPlaying)
 			{
-				error = "The playing Live or its capture clock changed during recording.";
+				PlaybackEndFlags flags{};
+				const bool hasEndFlags = sameDirector && ReadSessionEnd(presenter, flags);
+				if (directorReadable && mode == kGameTime && fixedStep && state == kPaused && hasEndFlags && hasPreviousFrame_)
+				{
+					out = {static_cast<uint64_t>(unityFrame), seconds};
+					if (flags.started && flags.ended && !flags.paused && !flags.skipped &&
+						out.unityFrame == previousFrame_.unityFrame)
+						return FrameStatus::Wait;
+					if (CanFinishAfterLiveEnd(previousFrame_, out, step_, flags)) return FrameStatus::Ended;
+				}
+				error = "The playing Live or its capture clock changed during recording."
+					" (sameDirector=" + std::to_string(sameDirector) + ", state=" + std::to_string(state) +
+					", mode=" + std::to_string(mode) + ", unityFrame=" + std::to_string(unityFrame) +
+					", timeline=" + std::to_string(seconds) + ", delta=" + std::to_string(gameDelta) +
+					", expectedDelta=" + std::to_string(step_) + ", fixedStep=" + std::to_string(fixedStep) +
+					", endObserverBound=" + std::to_string(liveOwnerHandle_ && livePlayerHandle_ && liveExecutionHandle_) +
+					", endFlags=" + (hasEndFlags ? DescribeEndFlags(flags) : "unavailable") + ").";
 				return FrameStatus::Error;
 			}
 
@@ -220,6 +262,55 @@ namespace VideoExporter
 
 			out = {frame, seconds};
 			return FrameStatus::Ready;
+		}
+
+		// Only called at the seek boundary and around the first three captures.
+		std::string DescribeFrame(const char* phase) const
+		{
+			int unityFrame{};
+			double seconds{};
+			float delta{};
+			void* director = GetHandle(directorHandle_);
+			std::string trace = std::string("[VideoExporter] Native Live visual phase=") + phase;
+			if (Read(getFrameCount_, nullptr, unityFrame)) trace += " unityFrame=" + std::to_string(unityFrame);
+			if (Alive(director) && Read(getDirectorTime_, director, seconds)) trace += " timeline=" + std::to_string(seconds);
+			if (Read(getDeltaTime_, nullptr, delta)) trace += " deltaTime=" + std::to_string(delta);
+			void* camera = nullptr;
+			if (Invoke(getMainCamera_, nullptr, nullptr, &camera) && Alive(camera))
+			{
+				AppendInstanceId(trace, " mainCameraId=", camera);
+				float fov{};
+				if (Read(getCameraFov_, camera, fov)) trace += " fov=" + std::to_string(fov);
+				void* transform = nullptr;
+				if (Invoke(getTransform_, camera, nullptr, &transform) && Alive(transform))
+				{
+					std::array<float, 3> position{};
+					std::array<float, 4> rotation{};
+					if (Read(getPosition_, transform, position)) AppendVector(trace, " cameraPos=", position);
+					if (Read(getRotation_, transform, rotation)) AppendVector(trace, " cameraRot=", rotation);
+				}
+			}
+			else
+			{
+				trace += " mainCamera=unavailable";
+			}
+			void* presenter = GetHandle(presenterHandle_);
+			std::vector<void*> videos;
+			if (!Alive(presenter) || !FindMovies(presenter, Controller(presenter), videos))
+				return trace + " videos=unavailable";
+			trace += " videos=" + std::to_string(videos.size());
+			for (size_t i = 0; i < (std::min)(videos.size(), size_t{4}); ++i)
+			{
+				trace += " video[" + std::to_string(i) + "]";
+				AppendInstanceId(trace, " id=", videos[i]);
+				bool prepared{};
+				int64_t movieFrame{};
+				double movieTime{};
+				if (Read(getVideoPrepared_, videos[i], prepared)) trace += " prepared=" + std::to_string(prepared);
+				if (Read(getVideoFrame_, videos[i], movieFrame)) trace += " frame=" + std::to_string(movieFrame);
+				if (Read(getVideoTime_, videos[i], movieTime)) trace += " time=" + std::to_string(movieTime);
+			}
+			return trace;
 		}
 
 		void CommitFrame(const RenderedFrame& frame)
@@ -264,6 +355,9 @@ namespace VideoExporter
 				FreeHandle(it->handle);
 			}
 			changes_.clear();
+			FreeHandle(liveExecutionHandle_);
+			FreeHandle(livePlayerHandle_);
+			FreeHandle(liveOwnerHandle_);
 			FreeHandle(directorHandle_);
 			FreeHandle(presenterHandle_);
 			nextProbe_ = {};
@@ -273,6 +367,7 @@ namespace VideoExporter
 	private:
 		static constexpr int kGameTime = 1;
 		static constexpr int kPlaying = 1;
+		static constexpr int kPaused = 0;
 		static constexpr uintptr_t kMaxSceneObjects = 256;
 
 		struct Il2CppApi
@@ -298,11 +393,17 @@ namespace VideoExporter
 			void (*freeHandle)(void*){};
 			void* (*resolveIcall)(const char*){};
 
+			template<class T>
+			static bool Load(HMODULE assembly, T& pointer, const char* name)
+			{
+				pointer = reinterpret_cast<T>(GetProcAddress(assembly, name));
+				return pointer != nullptr;
+			}
+
 			bool Bind(HMODULE assembly)
 			{
 				auto load = [assembly](auto& pointer, const char* name) {
-					pointer = reinterpret_cast<std::decay_t<decltype(pointer)>>(GetProcAddress(assembly, name));
-					return pointer != nullptr;
+					return Load(assembly, pointer, name);
 				};
 				return load(domainGet, "il2cpp_domain_get") &&
 					load(openAssembly, "il2cpp_domain_assembly_open") && load(getImage, "il2cpp_assembly_get_image") &&
@@ -412,6 +513,8 @@ namespace VideoExporter
 			// UnityPlayer 6000.0.77f1 contains both engine internal call names.
 			getCaptureDelta_ = reinterpret_cast<float(*)()>(api_.resolveIcall("UnityEngine.Time::get_captureDeltaTime"));
 			setCaptureDelta_ = reinterpret_cast<void(*)(float)>(api_.resolveIcall("UnityEngine.Time::set_captureDeltaTime"));
+			BindLiveObservations(assembly, objectClass, componentClass, videoClass);
+
 			return controllerField_ && environmentField_ && findObjects_ && getComponents_ && isAlive_ && isActive_ &&
 				getMaster_ && getMonitor_ && getDuration_ && setTimelineTime_ && applyGameTimeUpdate_ &&
 				getDirectorTime_ && getDirectorDuration_ &&
@@ -420,8 +523,51 @@ namespace VideoExporter
 				getCaptureDelta_ && setCaptureDelta_;
 		}
 
+		void BindLiveObservations(HMODULE assembly, void* objectClass, void* componentClass, void* videoClass)
+		{
+			void* ownerClass = api_.Class("Assembly-CSharp.dll", "Campus.Live", "LivePresenter");
+			void* playerClass = api_.Class("Assembly-CSharp.dll", "Campus.Live", "LivePlayerPresenter");
+			void* executionClass = api_.Class("Assembly-CSharp.dll", "Campus.Live.Data", "LiveExecutionData");
+			const void* (*fieldType)(void*){};
+			int (*typeKind)(const void*){};
+			if (ownerClass && playerClass && executionClass &&
+				Il2CppApi::Load(assembly, fieldType, "il2cpp_field_get_type") &&
+				Il2CppApi::Load(assembly, typeKind, "il2cpp_type_get_type"))
+			{
+				liveOwnerClass_ = ownerClass;
+				livePlayerField_ = api_.findField(ownerClass, "_livePlayer");
+				if (void* field = api_.findField(ownerClass, "_isSkipped"))
+				{
+					const void* type = fieldType(field);
+					if (type && typeKind(type) == 0x02) liveSkippedField_ = field; // IL2CPP_TYPE_BOOLEAN
+				}
+				getThreeDLive_ = api_.findMethod(playerClass, "get_ThreeDLive", 0);
+				getExecutionData_ = api_.findMethod(playerClass, "get_ExecutionData", 0);
+				getLiveStarted_ = api_.findMethod(executionClass, "get_IsLiveStarted", 0);
+				getLiveEnded_ = api_.findMethod(executionClass, "get_IsLiveEnded", 0);
+				getLivePaused_ = api_.findMethod(executionClass, "get_IsPause", 0);
+			}
+
+			if (void* cameraClass = api_.Class("UnityEngine.CoreModule.dll", "UnityEngine", "Camera"))
+			{
+				getMainCamera_ = api_.findMethod(cameraClass, "get_main", 0);
+				getCameraFov_ = api_.findMethod(cameraClass, "get_fieldOfView", 0);
+			}
+			if (void* transformClass = api_.Class("UnityEngine.CoreModule.dll", "UnityEngine", "Transform"))
+			{
+				getPosition_ = api_.findMethod(transformClass, "get_position", 0);
+				getRotation_ = api_.findMethod(transformClass, "get_rotation", 0);
+			}
+			getTransform_ = api_.findMethod(componentClass, "get_transform", 0);
+			getInstanceId_ = api_.findMethod(objectClass, "GetInstanceID", 0);
+			getVideoPrepared_ = api_.findMethod(videoClass, "get_isPrepared", 0);
+			getVideoFrame_ = api_.findMethod(videoClass, "get_frame", 0);
+			getVideoTime_ = api_.findMethod(videoClass, "get_time", 0);
+		}
+
 		bool Invoke(const void* method, void* instance, void** args = nullptr, void** result = nullptr) const
 		{
+			if (!method) return false;
 			void* exception = nullptr;
 			void* value = api_.invoke(method, instance, args, &exception);
 			if (result) *result = value;
@@ -470,15 +616,101 @@ namespace VideoExporter
 			return object;
 		}
 
-		bool FindPlayingLive(Target& target) const
+		void* FindActiveObjects(void* klass) const
 		{
-			void* type = api_.Type(presenterClass_);
-			if (!type) return false;
+			void* type = api_.Type(klass);
+			if (!type) return nullptr;
 			int excludeInactive = 0;
 			int unsorted = 0;
 			void* args[] = {type, &excludeInactive, &unsorted};
 			void* found = nullptr;
-			if (!Invoke(findObjects_, nullptr, args, &found) || !found) return false;
+			return Invoke(findObjects_, nullptr, args, &found) ? found : nullptr;
+		}
+
+		void BindSessionEnd(void* presenter)
+		{
+			if (!liveOwnerClass_ || !livePlayerField_ || !liveSkippedField_ || !getThreeDLive_ ||
+				!getExecutionData_ || !getLiveStarted_ || !getLiveEnded_ || !getLivePaused_) return;
+			void* owners = FindActiveObjects(liveOwnerClass_);
+			if (!owners) return;
+			const auto count = api_.arrayLength(owners);
+			if (count > kMaxSceneObjects) return;
+			void* matchedOwner = nullptr;
+			void* matchedPlayer = nullptr;
+			for (uintptr_t i = 0; i < count; ++i)
+			{
+				void* owner = ArrayObject(owners, i);
+				if (!Alive(owner)) continue;
+				void* player = nullptr;
+				void* live = nullptr;
+				api_.getFieldValue(owner, livePlayerField_, &player);
+				if (!Alive(player) || !Invoke(getThreeDLive_, player, nullptr, &live) || live != presenter) continue;
+				if (matchedOwner) return;
+				matchedOwner = owner;
+				matchedPlayer = player;
+			}
+			void* execution = nullptr;
+			PlaybackEndFlags flags{};
+			if (!matchedPlayer || !Invoke(getExecutionData_, matchedPlayer, nullptr, &execution) ||
+				!ReadEndFlags(matchedOwner, execution, flags) || !flags.started || flags.ended || flags.paused || flags.skipped)
+				return;
+			liveOwnerHandle_ = api_.newHandle(matchedOwner, false);
+			livePlayerHandle_ = api_.newHandle(matchedPlayer, false);
+			liveExecutionHandle_ = api_.newHandle(execution, false);
+		}
+
+		bool ReadEndFlags(void* owner, void* execution, PlaybackEndFlags& flags) const
+		{
+			if (!execution || !Read(getLiveStarted_, execution, flags.started) ||
+				!Read(getLiveEnded_, execution, flags.ended) || !Read(getLivePaused_, execution, flags.paused))
+				return false;
+			flags.skipped = true;
+			api_.getFieldValue(owner, liveSkippedField_, &flags.skipped);
+			return true;
+		}
+
+		bool ReadSessionEnd(void* presenter, PlaybackEndFlags& flags) const
+		{
+			void* owner = GetHandle(liveOwnerHandle_);
+			void* player = GetHandle(livePlayerHandle_);
+			void* execution = GetHandle(liveExecutionHandle_);
+			if (!Alive(owner) || !Alive(player) || !execution) return false;
+			void* currentPlayer = nullptr;
+			api_.getFieldValue(owner, livePlayerField_, &currentPlayer);
+			void* currentLive = nullptr;
+			void* currentExecution = nullptr;
+			return currentPlayer == player && Invoke(getThreeDLive_, player, nullptr, &currentLive) &&
+				currentLive == presenter && Invoke(getExecutionData_, player, nullptr, &currentExecution) &&
+				currentExecution == execution && ReadEndFlags(owner, execution, flags);
+		}
+
+		static std::string DescribeEndFlags(const PlaybackEndFlags& flags)
+		{
+			return "started=" + std::to_string(flags.started) + "/ended=" + std::to_string(flags.ended) +
+				"/paused=" + std::to_string(flags.paused) + "/skipped=" + std::to_string(flags.skipped);
+		}
+
+		void AppendInstanceId(std::string& trace, const char* name, void* object) const
+		{
+			int id{};
+			if (Read(getInstanceId_, object, id)) trace += name + std::to_string(id);
+		}
+
+		template<size_t N>
+		static void AppendVector(std::string& trace, const char* name, const std::array<float, N>& values)
+		{
+			trace += name;
+			for (size_t i = 0; i < N; ++i)
+			{
+				if (i) trace += ',';
+				trace += std::to_string(values[i]);
+			}
+		}
+
+		bool FindPlayingLive(Target& target) const
+		{
+			void* found = FindActiveObjects(presenterClass_);
+			if (!found) return false;
 			const uintptr_t count = api_.arrayLength(found);
 			if (count > kMaxSceneObjects) return false;
 			for (uintptr_t i = 0; i < count; ++i)
@@ -567,16 +799,21 @@ namespace VideoExporter
 			return true;
 		}
 
+		bool FindMovies(void* presenter, void* controller, std::vector<void*>& videos) const
+		{
+			void* monitor = nullptr;
+			if (!Alive(controller) || !Invoke(getMonitor_, controller, nullptr, &monitor)) return false;
+			if (Alive(monitor)) videos.push_back(monitor);
+			if (!Components(controller, videoClass_, videos)) return false;
+			void* environment = nullptr;
+			api_.getFieldValue(presenter, environmentField_, &environment);
+			return !Alive(environment) || Components(environment, videoClass_, videos);
+		}
+
 		bool SetMovieModes(const Target& live)
 		{
 			std::vector<void*> videos;
-			void* monitor = nullptr;
-			if (!Invoke(getMonitor_, live.controller, nullptr, &monitor)) return false;
-			if (Alive(monitor)) videos.push_back(monitor);
-			if (!Components(live.controller, videoClass_, videos)) return false;
-			void* environment = nullptr;
-			api_.getFieldValue(live.presenter, environmentField_, &environment);
-			if (Alive(environment) && !Components(environment, videoClass_, videos)) return false;
+			if (!FindMovies(live.presenter, live.controller, videos)) return false;
 			for (void* video : videos)
 			{
 				if (!ChangeSetting(video, getVideoMode_, setVideoMode_, kGameTime) ||
@@ -643,6 +880,27 @@ namespace VideoExporter
 		float (*getCaptureDelta_)(){};
 		void (*setCaptureDelta_)(float){};
 
+		void* liveOwnerClass_{};
+		void* livePlayerField_{};
+		void* liveSkippedField_{};
+		const void* getThreeDLive_{};
+		const void* getExecutionData_{};
+		const void* getLiveStarted_{};
+		const void* getLiveEnded_{};
+		const void* getLivePaused_{};
+		const void* getMainCamera_{};
+		const void* getCameraFov_{};
+		const void* getTransform_{};
+		const void* getInstanceId_{};
+		const void* getPosition_{};
+		const void* getRotation_{};
+		const void* getVideoPrepared_{};
+		const void* getVideoFrame_{};
+		const void* getVideoTime_{};
+
+		void* liveOwnerHandle_{};
+		void* livePlayerHandle_{};
+		void* liveExecutionHandle_{};
 		void* presenterHandle_{};
 		void* directorHandle_{};
 		std::vector<SettingChange> changes_;
