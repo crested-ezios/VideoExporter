@@ -523,6 +523,20 @@ namespace
 		EXPECT(!Clock::CameraPushMatchesCapture(postSeek, capture, 0));
 		EXPECT(Clock::CameraPushMatchesCapture({1, {22, 0.0}, -3, Phase::AfterSeek}, {22, 0.0}, -3));
 		EXPECT(!Clock::CameraPushMatchesCapture({1, {0, 0.0}, -3, Phase::AfterSeek}, {0, 0.0}, -3));
+
+		// A valid camera commit one tick later cannot stand in for the requested first frame.
+		const VideoExporter::NativeLiveFrameRange range{17.25, 21.25, 30};
+		const Clock::RenderedFrame next{capture.unityFrame + 1, 17.25 + 1.0 / 30};
+		EXPECT(Clock::IsFirstFrameAtTarget(range, capture.unityFrame, capture));
+		EXPECT(!Clock::IsFirstFrameAtTarget(range, capture.unityFrame, next));
+		EXPECT(!Clock::IsFirstFrameAtTarget(range, capture.unityFrame, {capture.unityFrame, next.seconds}));
+		EXPECT(!Clock::IsFirstFrameAtTarget(range, capture.unityFrame, {next.unityFrame, capture.seconds}));
+
+		EXPECT(Clock::FirstOffscreenFrameMatches(capture, capture, capture.unityFrame));
+		EXPECT(!Clock::FirstOffscreenFrameMatches(capture, capture, 0));
+		EXPECT(!Clock::FirstOffscreenFrameMatches(capture, capture, next.unityFrame));
+		EXPECT(!Clock::FirstOffscreenFrameMatches(capture, {capture.unityFrame, next.seconds}, capture.unityFrame));
+		EXPECT(!Clock::FirstOffscreenFrameMatches(capture, {next.unityFrame, capture.seconds}, capture.unityFrame));
 	}
 
 	void TestNativeLiveAudioAlignment()

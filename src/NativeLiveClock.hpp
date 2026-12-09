@@ -85,6 +85,20 @@ namespace VideoExporter
 				push.frame.seconds == capture.seconds;
 		}
 
+		static bool IsFirstFrameAtTarget(const NativeLiveFrameRange& range, uint64_t seekFrame,
+			const RenderedFrame& frame) noexcept
+		{
+			return seekFrame != 0 && frame.unityFrame == seekFrame && range.MatchesStart(frame.seconds);
+		}
+
+		static bool FirstOffscreenFrameMatches(const RenderedFrame& expected, const RenderedFrame& actual,
+			uint64_t screenshotFrame) noexcept
+		{
+			return screenshotFrame != 0 && screenshotFrame == expected.unityFrame &&
+				actual.unityFrame == expected.unityFrame && std::isfinite(expected.seconds) &&
+				actual.seconds == expected.seconds;
+		}
+
 		struct PlaybackEndFlags
 		{
 			bool started{};
@@ -123,6 +137,43 @@ namespace VideoExporter
 			Target target{};
 			FindPlayingLive(target);
 			Publish({target.seconds, target.duration});
+		}
+
+		void* ResolveCameraLateUpdate(HMODULE assembly)
+		{
+			if (!assembly || !ready_ || !getMainCamera_ || !getInstanceId_) return nullptr;
+			// Use the same reflected Cinemachine package as the host camera observer.
+			void* brain = api_.Class("Cinemachine", "Cinemachine", "CinemachineBrain");
+			if (!brain) return nullptr;
+			const void* lateUpdate = api_.NonGenericMethod(brain, "LateUpdate", 0);
+			const void* outputCamera = api_.findMethod(brain, "get_OutputCamera", 0);
+			if (!lateUpdate || !outputCamera) return nullptr;
+
+			uint32_t (*flags)(const void*, uint32_t*){};
+			const void* (*resultType)(const void*){};
+			int (*typeKind)(const void*){};
+			if (!Il2CppApi::Load(assembly, flags, "il2cpp_method_get_flags") ||
+				!Il2CppApi::Load(assembly, resultType, "il2cpp_method_get_return_type") ||
+				!Il2CppApi::Load(assembly, typeKind, "il2cpp_type_get_type"))
+				return nullptr;
+			uint32_t implementationFlags{};
+			constexpr uint32_t kStatic = 0x10;
+			constexpr int kVoid = 0x01;
+			const void* type = resultType(lateUpdate);
+			if (!type || typeKind(type) != kVoid || (flags(lateUpdate, &implementationFlags) & kStatic))
+				return nullptr;
+
+			// MethodInfo begins with the native method pointer on this IL2CPP ABI.
+			void* entry = nullptr;
+			std::memcpy(&entry, lateUpdate, sizeof(entry));
+			MEMORY_BASIC_INFORMATION region{};
+			if (!entry || !VirtualQuery(entry, &region, sizeof(region)) ||
+				region.AllocationBase != assembly || region.State != MEM_COMMIT ||
+				(region.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+				!(region.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+				return nullptr;
+			getBrainOutputCamera_ = outputCamera;
+			return entry;
 		}
 
 		bool Begin(const NativeLiveFrameRange& range, std::string& error)
@@ -164,8 +215,8 @@ namespace VideoExporter
 				return false;
 			}
 
-			// Seek at the next frame's render boundary, once Unity is using
-			// the fixed delta and the frame's DirectorUpdate has run.
+			// The first eligible Brain LateUpdate runs after DirectorUpdate, with
+			// Unity already using the capture delta. Its original commits the camera.
 			range_ = range;
 			cameraPush_ = {};
 			beginFrame_ = static_cast<uint64_t>(unityFrame);
@@ -179,16 +230,23 @@ namespace VideoExporter
 			return true;
 		}
 
-		// OnTick can still run if only the after-render callback is firing.
+		// OnTick can still run if the main camera's LateUpdate is unavailable.
 		bool StartTimedOut() noexcept
 		{
 			return seekPending_ && ++seekWaitTicks_ > 30;
 		}
 
-		// Immediately before outer rendering, after the normal timeline tick.
-		bool PrepareFrame(std::string& error, std::string& trace)
+		// Before the main camera Brain's own LateUpdate, after the normal timeline tick.
+		bool PrepareBeforeCameraLateUpdate(void* brain, std::string& error, std::string& trace)
 		{
 			if (!seekPending_ || seeking_) return true;
+			void* camera = nullptr;
+			void* output = nullptr;
+			bool active{};
+			if (!brain || !Invoke(getMainCamera_, nullptr, nullptr, &camera) || !Alive(camera) ||
+				!Invoke(getBrainOutputCamera_, brain, nullptr, &output) || output != camera ||
+				!Read(isActive_, brain, active) || !active)
+				return true;
 			int unityFrame{};
 			float gameDelta{};
 			if (!Read(getFrameCount_, nullptr, unityFrame) || unityFrame <= 0 ||
@@ -204,8 +262,7 @@ namespace VideoExporter
 			void* director = GetHandle(directorHandle_);
 			float start = static_cast<float>(range_.startSeconds);
 			void* args[] = {&start};
-			// The seek may cause a nested render before the outer render hook
-			// has incremented its depth. Ignore that render until the seek ends.
+			// Any nested render during the seek must leave the first frame uncommitted.
 			const std::string before = DescribeFrame("before-seek");
 			seeking_ = true;
 			const bool sought = Alive(presenter) && Alive(director) &&
@@ -221,7 +278,7 @@ namespace VideoExporter
 			}
 			try
 			{
-				trace = before + "\n" + DescribeFrame("after-seek");
+				trace = before + " seekSource=cinemachine-late-update\n" + DescribeFrame("after-seek");
 			}
 			catch (...) {} // Diagnostic allocations must not repeat a seek.
 			if (!pinned) error = "Could not pin the Native Live timeline to the requested first frame.";
@@ -277,17 +334,43 @@ namespace VideoExporter
 					return FrameStatus::Error;
 				}
 			}
-			else if (frame != seekFrame_ || !range_.MatchesStart(seconds))
+			else
 			{
-				error = "The first rendered Live frame missed the requested timeline start (director " +
-					std::to_string(seconds) + ", start " + std::to_string(range_.startSeconds) + ", step " +
-					std::to_string(step_) + ").";
-				return FrameStatus::Error;
+				const RenderedFrame first{frame, seconds};
+				if (!IsFirstFrameAtTarget(range_, seekFrame_, first))
+				{
+					error = "The first rendered Live frame missed the requested timeline start (director " +
+						std::to_string(seconds) + ", start " + std::to_string(range_.startSeconds) + ", step " +
+						std::to_string(step_) + ").";
+					return FrameStatus::Error;
+				}
+				void* camera = nullptr;
+				int cameraId{};
+				if (!Invoke(getMainCamera_, nullptr, nullptr, &camera) || !Alive(camera) ||
+					!Read(getInstanceId_, camera, cameraId) || !CameraPushMatchesCapture(cameraPush_, first, cameraId))
+				{
+					error = "The main Live camera did not commit at the requested first frame.";
+					return FrameStatus::Error;
+				}
 			}
 
 			out = {frame, seconds};
 			return FrameStatus::Ready;
 		}
+
+		bool VerifyFirstOffscreenFrame(const RenderedFrame& first, uint64_t screenshotFrame) const
+		{
+			void* director = GetHandle(directorHandle_);
+			void* presenter = GetHandle(presenterHandle_);
+			int unityFrame{};
+			double seconds{};
+			return Alive(presenter) && Alive(director) && Master(Controller(presenter)) == director &&
+				Read(getFrameCount_, nullptr, unityFrame) && unityFrame > 0 &&
+				Read(getDirectorTime_, director, seconds) &&
+				FirstOffscreenFrameMatches(first, {static_cast<uint64_t>(unityFrame), seconds}, screenshotFrame);
+		}
+
+		bool NeedsFirstFrameSeek() const noexcept { return seekPending_ && !seeking_; }
 
 		bool WantsCameraPushTrace() const noexcept
 		{
@@ -966,6 +1049,7 @@ namespace VideoExporter
 		const void* getLiveEnded_{};
 		const void* getLivePaused_{};
 		const void* getMainCamera_{};
+		const void* getBrainOutputCamera_{};
 		const void* getCameraFov_{};
 		const void* getTransform_{};
 		const void* getInstanceId_{};

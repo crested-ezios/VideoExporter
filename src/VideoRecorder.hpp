@@ -65,6 +65,7 @@ namespace VideoExporter
 		std::function<bool(GakuAudioServiceV1&)> queryAudio;
 		std::function<bool(GakuLiveMusicSourceServiceV1&)> queryLiveMusicSource;
 		NativeLiveClock* nativeLiveClock{};
+		std::function<bool(std::string&)> ensureNativeFirstFrameSeek;
 		std::function<void()> wakeMainThread;
 		std::function<bool()> isRenderFrameHookUnavailable;
 		std::function<void(GakuLogLevel, const std::string&)> log;
@@ -525,7 +526,7 @@ namespace VideoExporter
 			{
 				if (host_.nativeLiveClock->StartTimedOut())
 				{
-					FinishRecordingCapture(true, true, "Could not start Native Live capture at the render boundary.");
+					FinishRecordingCapture(true, true, "The main Cinemachine camera did not reach the Native Live seek point.");
 					return;
 				}
 				if ((host_.isRenderFrameHookUnavailable && host_.isRenderFrameHookUnavailable()) ||
@@ -586,14 +587,14 @@ namespace VideoExporter
 			TickActiveRecording();
 		}
 
-		void OnBeforeRender()
+		void OnBeforeNativeCameraLateUpdate(void* brain)
 		{
 			{
 				std::lock_guard<std::mutex> lock(stateMutex_);
 				if (phase_ != RecorderPhase::Recording || !activeNativeLive_ || pendingStop_) return;
 			}
 			std::string error, trace;
-			const bool prepared = host_.nativeLiveClock->PrepareFrame(error, trace);
+			const bool prepared = host_.nativeLiveClock->PrepareBeforeCameraLateUpdate(brain, error, trace);
 			LogNativeLiveTrace(trace);
 			if (!prepared) FinishRecordingCapture(true, true, error);
 		}
@@ -958,6 +959,12 @@ namespace VideoExporter
 					if (!IsDeferredCaptureMode() || (host_.isRenderFrameHookUnavailable && host_.isRenderFrameHookUnavailable()))
 					{
 						failStart("Native Live lockstep requires the GakuLoader post-render hook.");
+						return;
+					}
+					std::string seekError;
+					if (!host_.ensureNativeFirstFrameSeek || !host_.ensureNativeFirstFrameSeek(seekError))
+					{
+						failStart(seekError.empty() ? "The Native Live first-frame seek hook is unavailable." : seekError);
 						return;
 					}
 					duration = live.durationSeconds;
@@ -1589,6 +1596,11 @@ namespace VideoExporter
 				}
 				if (capturedFrames_.load(std::memory_order_relaxed) == 0)
 				{
+					if (!host_.nativeLiveClock->VerifyFirstOffscreenFrame(liveFrame, info.unityFrame))
+					{
+						FinishRecordingCapture(true, true, "The first Native Live frame changed during offscreen capture or had no frame identity.");
+						return;
+					}
 					{
 						std::lock_guard<std::mutex> lock(stateMutex_);
 						firstLiveFrameSeconds_ = liveFrame.seconds;
