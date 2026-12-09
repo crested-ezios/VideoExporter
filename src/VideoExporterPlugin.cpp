@@ -7,10 +7,12 @@
 
 #include "../include/GakuAudio.h"
 #include "../include/GakuLanguage.h"
+#include "../include/GakuLiveMusicClock.h"
 #include "../include/GakuMotionClock.h"
 #include "../include/GakuPaths.hpp"
 #include "../include/GakuPlugin.h"
 #include "../include/GakuPluginMetadata.h"
+#include "../include/GakuRenderCoordination.h"
 #include "../include/GakuScreenshot.h"
 #include "../include/GakuWebPanel.h"
 
@@ -91,6 +93,10 @@ namespace
 		bool renderFrameRegistered{false};
 		bool hasRenderFrameStatus{false};
 		GakuRenderFrameStatusService renderFrameStatus{};
+		GakuRenderCoordinationServiceV1 cameraRenderTrace{};
+		bool cameraRenderTraceRegistered{false};
+		GakuHookService cameraSeekHooks{};
+		void* cameraLateUpdateTarget{};
 
 		std::mutex dialogMutex;
 		uint64_t dialogTicket{0};
@@ -99,6 +105,7 @@ namespace
 		bool hotkeyRegistered{false};
 		std::wstring uiAssetsDir;
 
+		VideoExporter::NativeLiveClock nativeLiveClock;
 		std::unique_ptr<VideoExporter::VideoRecorder> recorder;
 		std::unique_ptr<VideoExporter::webpanel::Bridge> bridge;
 		std::unique_ptr<VideoExporter::autotools::Adapter> autoTools;
@@ -241,9 +248,9 @@ namespace
 		static constexpr DependencySpec kDeps[] = {
 			{"screenshotmanager", true, "frame capture unavailable",
 				&PluginContext::hasScreenshot, &PluginContext::screenshotUnavailable, &PluginContext::screenshotDiagLogged},
-			{"gakumotion", false, "lockstep clock disabled (freerun mode still available)",
+			{"gakumotion", false, "GakuMotion track lockstep unavailable (game Live lockstep and freerun remain available)",
 				&PluginContext::hasClock, &PluginContext::clockUnavailable, &PluginContext::clockDiagLogged},
-			{"gakuaudio", false, "offline DSP audio baking skipped",
+			{"gakuaudio", false, "native Live audio and offline DSP baking unavailable",
 				&PluginContext::hasAudio, &PluginContext::audioUnavailable, &PluginContext::audioDiagLogged},
 		};
 
@@ -327,6 +334,116 @@ namespace
 		{
 			ctx->recorder->OnEndOfFrameCapture();
 		}
+	}
+
+	void GAKU_CALL AfterNativeCameraPush(void* userData, void*, void* outputCamera) noexcept
+	{
+		static_cast<PluginContext*>(userData)->nativeLiveClock.ObserveCameraPush(outputCamera);
+	}
+
+	void RegisterNativeCameraTrace(PluginContext* ctx)
+	{
+		if (!ctx->host.queryService || ctx->cameraRenderTraceRegistered) return;
+		GakuRenderCoordinationServiceV1 service{};
+		if (ctx->host.queryService(ctx->host.hostContext, GAKU_SERVICE_RENDER_COORDINATION,
+			GAKU_RENDER_COORDINATION_VERSION, sizeof(service), &service) != GAKU_OK ||
+			service.abiVersion != GAKU_RENDER_COORDINATION_VERSION || service.structSize < sizeof(service) ||
+			!service.getCapabilities || !service.registerObserver || !service.unregisterObserver)
+			return;
+		GakuRenderCoordinationCallbacksV1 callbacks{};
+		callbacks.abiVersion = GAKU_RENDER_COORDINATION_VERSION;
+		callbacks.structSize = sizeof(callbacks);
+		callbacks.observerId = "videoexporter.native-live-camera-trace";
+		callbacks.userData = ctx;
+		callbacks.onAfterPushCameraState = &AfterNativeCameraPush;
+		if (service.registerObserver(service.context, &callbacks) != GAKU_OK) return;
+		ctx->cameraRenderTrace = service;
+		ctx->cameraRenderTraceRegistered = true;
+	}
+
+	// The loader publishes the trampoline before enabling the lease. Keep it
+	// available for callbacks already dispatched when the lease is released.
+	using CameraLateUpdateFn = void (*)(void* brain, const void* method);
+	std::recursive_mutex cameraSeekMutex;
+	void* originalCameraLateUpdate{};
+	PluginContext* cameraSeekOwner{};
+
+	void CameraLateUpdate(void* brain, const void* method)
+	{
+		CameraLateUpdateFn original = nullptr;
+		try
+		{
+			std::lock_guard<std::recursive_mutex> guard(cameraSeekMutex);
+			original = reinterpret_cast<CameraLateUpdateFn>(originalCameraLateUpdate);
+			auto* ctx = cameraSeekOwner;
+			if (ctx && ctx->mainThread.isMainThread && ctx->mainThread.isMainThread(ctx->mainThread.context) &&
+				ctx->nativeLiveClock.NeedsFirstFrameSeek())
+				ctx->recorder->OnBeforeNativeCameraLateUpdate(brain);
+		}
+		catch (...) {} // Always run the game's original LateUpdate.
+		if (original) original(brain, method);
+	}
+
+	bool EnsureNativeFirstFrameSeek(PluginContext* ctx, std::string& error)
+	{
+		RegisterNativeCameraTrace(ctx);
+		const auto& trace = ctx->cameraRenderTrace;
+		const bool canObserve = ctx->cameraRenderTraceRegistered &&
+			(trace.getCapabilities(trace.context) & GAKU_RENDER_COORD_CAP_PUSH_STATE) != 0;
+		ctx->nativeLiveClock.SetCameraPushCapability(canObserve);
+		if (!canObserve)
+		{
+			error = "Native Live lockstep requires the GakuLoader camera commit observer.";
+			return false;
+		}
+		if (ctx->cameraLateUpdateTarget) return true;
+
+		GakuHookService hooks{};
+		if (!ctx->host.queryService || ctx->host.queryService(ctx->host.hostContext, GAKU_SERVICE_HOOKS,
+			GAKU_SERVICE_VERSION, sizeof(hooks), &hooks) != GAKU_OK ||
+			hooks.abiVersion != GAKU_SERVICE_VERSION || hooks.structSize < sizeof(hooks) ||
+			!hooks.acquire || !hooks.release || !ctx->mainThread.isMainThread)
+		{
+			error = "Native Live lockstep requires the GakuLoader hook service on the Unity main thread.";
+			return false;
+		}
+		const auto assembly = ctx->runtime.getGameAssembly ?
+			static_cast<HMODULE>(ctx->runtime.getGameAssembly()) : nullptr;
+		void* target = ctx->nativeLiveClock.ResolveCameraLateUpdate(assembly);
+		if (!target)
+		{
+			error = "CinemachineBrain.LateUpdate could not be resolved for the Native Live first frame.";
+			return false;
+		}
+
+		{
+			std::lock_guard<std::recursive_mutex> guard(cameraSeekMutex);
+			const auto status = hooks.acquire(hooks.context, target, reinterpret_cast<void*>(&CameraLateUpdate),
+				&originalCameraLateUpdate);
+			if (status != GAKU_OK)
+			{
+				error = "Could not acquire CinemachineBrain.LateUpdate for Native Live (status " +
+					std::to_string(status) + ").";
+				return false;
+			}
+			cameraSeekOwner = ctx;
+			ctx->cameraSeekHooks = hooks;
+			ctx->cameraLateUpdateTarget = target;
+		}
+		WriteLog(ctx, GAKU_LOG_INFO,
+			"[VideoExporter] Native Live first-frame seek bound before CinemachineBrain.LateUpdate.");
+		return true;
+	}
+
+	void UnregisterNativeFirstFrameSeek(PluginContext* ctx)
+	{
+		if (!ctx->cameraLateUpdateTarget) return;
+		{
+			std::lock_guard<std::recursive_mutex> guard(cameraSeekMutex);
+			if (cameraSeekOwner == ctx) cameraSeekOwner = nullptr;
+		}
+		ctx->cameraSeekHooks.release(ctx->cameraSeekHooks.context, ctx->cameraLateUpdateTarget);
+		ctx->cameraLateUpdateTarget = nullptr;
 	}
 
 	void EnsureRenderFrameRegistered(PluginContext* ctx)
@@ -635,6 +752,13 @@ namespace
 		recorderHost.queryScreenshot = [rawCtx](GakuScreenshotServiceV1& out) { return QueryScreenshotLazy(rawCtx, out); };
 		recorderHost.queryClock = [rawCtx](GakuMotionClockServiceV1& out) { return QueryClockLazy(rawCtx, out); };
 		recorderHost.queryAudio = [rawCtx](GakuAudioServiceV1& out) { return QueryAudioLazy(rawCtx, out); };
+		recorderHost.nativeLiveClock = &rawCtx->nativeLiveClock;
+		recorderHost.ensureNativeFirstFrameSeek = [rawCtx](std::string& error) { return EnsureNativeFirstFrameSeek(rawCtx, error); };
+		recorderHost.queryLiveMusicSource = [rawCtx](GakuLiveMusicSourceServiceV1& out) {
+			return rawCtx->host.queryService && rawCtx->host.queryService(rawCtx->host.hostContext,
+				GAKU_SERVICE_LIVE_MUSIC_SOURCE, GAKU_LIVE_MUSIC_SOURCE_VERSION, sizeof(out), &out) == GAKU_OK &&
+				out.abiVersion == GAKU_LIVE_MUSIC_SOURCE_VERSION && out.structSize >= sizeof(out) && out.capture;
+		};
 		recorderHost.wakeMainThread = [rawCtx]() {
 			if (rawCtx->mainThread.enqueue)
 			{
@@ -778,6 +902,7 @@ namespace
 		QueryClockLazy(ctx, clk);
 		QueryAudioLazy(ctx, aud);
 		EnsureRenderFrameRegistered(ctx);
+		RegisterNativeCameraTrace(ctx);
 		if (ctx->autoTools)
 		{
 			ctx->autoTools->TryConnect();
@@ -792,6 +917,10 @@ namespace
 		{
 			ctx->autoTools->OnTick();
 		}
+		if (ctx->runtime.getGameAssembly)
+		{
+			ctx->nativeLiveClock.Refresh(static_cast<HMODULE>(ctx->runtime.getGameAssembly()));
+		}
 		ctx->recorder->OnTick();
 	}
 
@@ -802,6 +931,12 @@ namespace
 		if (ctx->autoTools)
 		{
 			ctx->autoTools->Shutdown();
+		}
+		UnregisterNativeFirstFrameSeek(ctx);
+		if (ctx->cameraRenderTraceRegistered)
+		{
+			ctx->cameraRenderTrace.unregisterObserver(ctx->cameraRenderTrace.context);
+			ctx->cameraRenderTraceRegistered = false;
 		}
 		if (ctx->renderFrameRegistered && ctx->renderFrame.unregisterObserver)
 		{

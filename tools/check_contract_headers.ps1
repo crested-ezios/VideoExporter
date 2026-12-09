@@ -24,6 +24,8 @@ $groups = @(
         Files = @(
             'GakuPlugin.h',
             'GakuPluginMetadata.h',
+            'GakuCamera.h',
+            'GakuRenderCoordination.h',
             'GakuLanguage.h',
             'GakuPaths.h',
             'GakuPaths.hpp',
@@ -48,7 +50,8 @@ $groups = @(
         Name = 'GakuAudio'
         CandidateIncludes = @('..\..\GakuAudio\main\include', '..\..\GakuAudio\dev\include')
         Files = @(
-            'GakuAudio.h'
+            'GakuAudio.h',
+            'GakuLiveMusicClock.h'
         )
     },
     @{

@@ -52,6 +52,8 @@ export interface RecorderStatus {
   phaseMessage: string
   lastOutputPath: string
   lastError: string
+  audioWarning: string
+  audioOmitted: boolean
 }
 
 export interface ScreenshotServiceStatus {
@@ -278,6 +280,8 @@ export const DEFAULT_STATUS: RecorderStatus = {
   phaseMessage: '',
   lastOutputPath: '',
   lastError: '',
+  audioWarning: '',
+  audioOmitted: false,
 }
 
 export const DEFAULT_SERVICES: ServiceStatuses = {

@@ -10,6 +10,7 @@
 #include "../include/GakuPaths.h"
 #include "../include/GakuPlugin.h"
 #include "../include/GakuPluginMetadata.h"
+#include "../include/GakuRenderCoordination.h"
 #include "../include/GakuScreenshot.h"
 #include "../include/GakuWebPanel.h"
 
@@ -17,6 +18,7 @@
 #include "../src/Config.hpp"
 #include "../src/FfmpegPipeline.hpp"
 #include "../src/GkJsonLite.hpp"
+#include "../src/NativeLiveAudio.hpp"
 #include "../src/VideoAutoTools.hpp"
 #include "../src/VideoExporterWebPanel.hpp"
 #include "../src/VideoRecorder.hpp"
@@ -50,6 +52,15 @@ namespace
 	}
 
 #define EXPECT(cond) Check(static_cast<bool>(cond), #cond, __LINE__)
+
+	std::filesystem::path CandidateDllPath()
+	{
+		wchar_t executable[32768]{};
+		const DWORD size = GetModuleFileNameW(nullptr, executable, static_cast<DWORD>(std::size(executable)));
+		if (size == 0 || size >= std::size(executable)) return {};
+		const std::filesystem::path testExe(executable, executable + size);
+		return testExe.parent_path().parent_path() / L"native" / L"VideoExporter.dll";
+	}
 
 	struct TempDirGuard
 	{
@@ -443,6 +454,128 @@ namespace
 		EXPECT(loaded.codec == "prores_ks");
 		EXPECT(loaded.postFilterPreset == "vivid");
 		EXPECT(loaded.crf == 15);
+	}
+
+	void TestNativeLiveFrameRange()
+	{
+		const VideoExporter::NativeLiveFrameRange full{0.0, 2.0, 60};
+		EXPECT(full.FrameCount() == 120);
+		EXPECT(full.MatchesStart(0.0));
+		EXPECT(!full.MatchesStart(1.0 / 60));
+
+		const VideoExporter::NativeLiveFrameRange range{40.1, 40.1 + 12.0 / 60, 60};
+		EXPECT(range.FrameCount() == 12);
+		EXPECT(range.MatchesStart(static_cast<float>(range.startSeconds)));
+		EXPECT(!range.MatchesStart(range.startSeconds + 1.0 / 60));
+		EXPECT(!range.MatchesStart(range.startSeconds - 1.0 / 60));
+		EXPECT(!range.MatchesStart(range.endSeconds));
+
+		const VideoExporter::NativeLiveFrameRange fractional{10.0, 10.011, 120};
+		EXPECT(fractional.FrameCount() == 2);
+		const VideoExporter::NativeLiveFrameRange subFrame{10.0, 10.001, 120};
+		EXPECT(subFrame.FrameCount() == 1);
+		const VideoExporter::NativeLiveFrameRange empty{10.0, 10.0, 120};
+		EXPECT(empty.FrameCount() == 0);
+	}
+
+	void TestNativeLiveEarlyEnd()
+	{
+		using Clock = VideoExporter::NativeLiveClock;
+		const Clock::PlaybackEndFlags ended{true, true, false, false};
+		const double step = 1.0 / 30.0;
+		const VideoExporter::NativeLiveFrameRange entire{0.0, 102.428793, 30};
+		const VideoExporter::NativeLiveFrameRange tail{101.5, 102.428793, 30};
+		EXPECT(entire.FrameCount() == 3073);
+		EXPECT(tail.FrameCount() == 28);
+		for (const auto& range : {entire, tail})
+		{
+			const uint64_t captured = range.FrameCount() - 11;
+			const Clock::RenderedFrame last{1000 + captured - 1, range.startSeconds + (captured - 1) * step};
+			const Clock::RenderedFrame stopped{last.unityFrame + 1, last.seconds + step};
+			EXPECT(Clock::CanFinishAfterLiveEnd(last, stopped, step, ended));
+			EXPECT(Clock::CanFinishAfterLiveEnd(last, {stopped.unityFrame, last.seconds}, step, ended));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, stopped, step, {true, false, false, false}));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, stopped, step, {true, true, true, false}));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, stopped, step, {true, true, false, true}));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, stopped, step, {}));
+			EXPECT(!Clock::CanFinishAfterLiveEnd({}, stopped, step, ended));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, {last.unityFrame, last.seconds}, step, ended));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, {stopped.unityFrame + 1, stopped.seconds}, step, ended));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, {stopped.unityFrame, range.endSeconds}, step, ended));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, {stopped.unityFrame, last.seconds - step}, step, ended));
+			EXPECT(!Clock::CanFinishAfterLiveEnd(last, stopped, 0.0, ended));
+		}
+	}
+
+	void TestNativeCameraPushCorrelation()
+	{
+		using Clock = VideoExporter::NativeLiveClock;
+		using Phase = Clock::CameraPushPhase;
+		const Clock::RenderedFrame capture{13295, 17.25};
+		const Clock::CameraPushSample postSeek{1, capture, 2660076, Phase::AfterSeek};
+		EXPECT(Clock::CameraPushMatchesCapture(postSeek, capture, 2660076));
+		EXPECT(!Clock::CameraPushMatchesCapture({}, capture, 2660076));
+		EXPECT(!Clock::CameraPushMatchesCapture({1, capture, 2660076, Phase::BeforeSeek}, capture, 2660076));
+		EXPECT(!Clock::CameraPushMatchesCapture({1, capture, 2660076, Phase::DuringSeek}, capture, 2660076));
+		EXPECT(!Clock::CameraPushMatchesCapture(postSeek, {13296, 17.25}, 2660076));
+		EXPECT(!Clock::CameraPushMatchesCapture(postSeek, {13295, 17.283333}, 2660076));
+		EXPECT(!Clock::CameraPushMatchesCapture(postSeek, capture, 99));
+		EXPECT(!Clock::CameraPushMatchesCapture(postSeek, capture, 0));
+		EXPECT(Clock::CameraPushMatchesCapture({1, {22, 0.0}, -3, Phase::AfterSeek}, {22, 0.0}, -3));
+		EXPECT(!Clock::CameraPushMatchesCapture({1, {0, 0.0}, -3, Phase::AfterSeek}, {0, 0.0}, -3));
+
+		// A valid camera commit one tick later cannot stand in for the requested first frame.
+		const VideoExporter::NativeLiveFrameRange range{17.25, 21.25, 30};
+		const Clock::RenderedFrame next{capture.unityFrame + 1, 17.25 + 1.0 / 30};
+		EXPECT(Clock::IsFirstFrameAtTarget(range, capture.unityFrame, capture));
+		EXPECT(!Clock::IsFirstFrameAtTarget(range, capture.unityFrame, next));
+		EXPECT(!Clock::IsFirstFrameAtTarget(range, capture.unityFrame, {capture.unityFrame, next.seconds}));
+		EXPECT(!Clock::IsFirstFrameAtTarget(range, capture.unityFrame, {next.unityFrame, capture.seconds}));
+
+		EXPECT(Clock::FirstOffscreenFrameMatches(capture, capture, capture.unityFrame));
+		EXPECT(!Clock::FirstOffscreenFrameMatches(capture, capture, 0));
+		EXPECT(!Clock::FirstOffscreenFrameMatches(capture, capture, next.unityFrame));
+		EXPECT(!Clock::FirstOffscreenFrameMatches(capture, {capture.unityFrame, next.seconds}, capture.unityFrame));
+		EXPECT(!Clock::FirstOffscreenFrameMatches(capture, {next.unityFrame, capture.seconds}, capture.unityFrame));
+	}
+
+	void TestNativeLiveAudioAlignment()
+	{
+		TempDirGuard temp(L"VideoExporterLiveAudio");
+		const auto path = temp.dir / "range.wav";
+		constexpr unsigned rate = 48000;
+		constexpr double tick = 1.0 / rate;
+		VideoExporter::NativeLiveAudio source;
+		source.source.sampleRate = rate;
+		source.source.channels = 2;
+		source.source.sampleFrames = 8;
+		source.source.timelineStartSeconds = 1.0 + 2 * tick;
+		source.source.timelineEndSeconds = 1.0 + 6 * tick;
+		source.source.clipStartSeconds = tick;
+		source.source.clipRate = 1.0;
+		for (unsigned frame = 0; frame < source.source.sampleFrames; ++frame)
+		{
+			source.pcm.push_back(static_cast<float>(frame) / 8);
+			source.pcm.push_back(-static_cast<float>(frame) / 8);
+		}
+		const std::atomic<bool> cancel{false};
+		VideoExporter::AlignLiveAudio(source, 1.0, 8 * tick, path, cancel);
+		VideoExporter::NativeLiveAudio aligned;
+		aligned.source = source.source;
+		VideoExporter::ReadLiveDecodedWav(path, aligned);
+		const std::vector<float> expected{0, 0, 0, 0, .125f, -.125f, .25f, -.25f,
+			.375f, -.375f, .5f, -.5f, 0, 0, 0, 0};
+		EXPECT(aligned.pcm == expected);
+
+		VideoExporter::AlignLiveAudio(source, 1.0 + 3 * tick, 2 * tick, path, cancel);
+		aligned.source.sampleFrames = 2;
+		VideoExporter::ReadLiveDecodedWav(path, aligned);
+		const std::vector<float> cropped{.25f, -.25f, .375f, -.375f};
+		EXPECT(aligned.pcm == cropped);
+
+		source.source.timelineStartSeconds = 1.6333333333333333;
+		source.source.clipStartSeconds = 0.7666666666666667;
+		EXPECT(std::abs(VideoExporter::LiveSourceFrame(source.source, 40.0) - 1878400.0) < 1e-6);
 	}
 
 	void TestFfmpegProbe()
@@ -972,9 +1105,9 @@ namespace
 
 	void TestPluginDllAbiAndLazyServices()
 	{
-		// Verify compiled DLL exports and ABI lifecycle if build/native/VideoExporter.dll exists.
+		// Verify the DLL built beside this test's output directory, if present.
 		std::error_code ec;
-		const std::filesystem::path dllPath = std::filesystem::current_path() / L"build" / L"native" / L"VideoExporter.dll";
+		const std::filesystem::path dllPath = CandidateDllPath();
 		if (!std::filesystem::is_regular_file(dllPath, ec))
 		{
 			std::cout << "[INFO] Skipping DLL ABI load test (VideoExporter.dll not at " << VideoExporter::util::WideToUtf8(dllPath.wstring()) << ")\n";
@@ -1057,6 +1190,9 @@ namespace
 			std::unordered_map<std::string, std::vector<uint8_t>> services;
 			std::string registeredHotkeyId;
 			uint32_t registeredHotkeyVk{0};
+			GakuRenderCoordinationCallbacksV1 cameraTrace{};
+			uint32_t cameraTraceRegistrations{0};
+			uint32_t cameraTraceUnregistrations{0};
 		} hostState;
 
 		GakuHostApi host{};
@@ -1104,7 +1240,35 @@ namespace
 		MockScreenshotState mockSs;
 		GakuScreenshotServiceV1 ssTbl = mockSs.Service();
 		host.registerService(&hostState, GAKU_SERVICE_SCREENSHOT_CAPTURE, sizeof(ssTbl), &ssTbl);
+		GakuRenderCoordinationServiceV1 cameraTraceApi{};
+		cameraTraceApi.abiVersion = GAKU_RENDER_COORDINATION_VERSION;
+		cameraTraceApi.structSize = sizeof(cameraTraceApi);
+		cameraTraceApi.context = &hostState;
+		cameraTraceApi.getCapabilities = [](void*) -> uint32_t { return GAKU_RENDER_COORD_CAP_PUSH_STATE; };
+		cameraTraceApi.registerObserver = [](void* c, const GakuRenderCoordinationCallbacksV1* callbacks) -> GakuStatus {
+			auto* h = static_cast<HostState*>(c);
+			h->cameraTrace = *callbacks;
+			++h->cameraTraceRegistrations;
+			return GAKU_OK;
+		};
+		cameraTraceApi.unregisterObserver = [](void* c) -> GakuStatus {
+			auto* h = static_cast<HostState*>(c);
+			h->cameraTrace = {};
+			++h->cameraTraceUnregistrations;
+			return GAKU_OK;
+		};
+		host.registerService(&hostState, GAKU_SERVICE_RENDER_COORDINATION, sizeof(cameraTraceApi), &cameraTraceApi);
 		if (desc.onRuntimeReady) desc.onRuntimeReady(pluginState);
+		EXPECT(hostState.cameraTraceRegistrations == 1);
+		EXPECT(hostState.cameraTrace.abiVersion == GAKU_RENDER_COORDINATION_VERSION);
+		EXPECT(hostState.cameraTrace.structSize == sizeof(GakuRenderCoordinationCallbacksV1));
+		EXPECT(hostState.cameraTrace.onBeforePushCameraState == nullptr);
+		EXPECT(hostState.cameraTrace.onAfterPushCameraState != nullptr);
+		if (hostState.cameraTrace.onAfterPushCameraState)
+		{
+			// A push while no Native Live recording is armed needs no Unity access.
+			hostState.cameraTrace.onAfterPushCameraState(hostState.cameraTrace.userData, nullptr, &hostState);
+		}
 
 		GakuWebPanelServiceV1 wp{};
 		std::memcpy(&wp, hostState.services["videoexporter.web-panel/v1"].data(), sizeof(wp));
@@ -1118,6 +1282,8 @@ namespace
 		EXPECT(stJson.BoolPath("result.services.screenshot.available", false));
 
 		desc.shutdown(pluginState);
+		EXPECT(hostState.cameraTraceUnregistrations == 1);
+		EXPECT(hostState.cameraTrace.onAfterPushCameraState == nullptr);
 
 		// Verify gakuloader.plugins awareness: when gakumotion/gakuaudio are DISABLED/NOT_FOUND,
 		// VideoExporter logs a clear diagnostic and skips pointless queryService retries.
@@ -1249,7 +1415,8 @@ namespace
 				{
 					sawMotionDiag = true;
 				}
-				if (line.find("gakuaudio") != std::string::npos && line.find("offline DSP audio baking skipped") != std::string::npos)
+				if (line.find("gakuaudio") != std::string::npos &&
+					line.find("native Live audio and offline DSP baking unavailable") != std::string::npos)
 				{
 					sawAudioDiag = true;
 				}
@@ -2112,7 +2279,7 @@ namespace
 
 		// 2. Compiled DLL test: verify lazy registration + unregister via VideoExporter.dll if built.
 		std::error_code ec;
-		const std::filesystem::path dllPath = std::filesystem::current_path() / L"build" / L"native" / L"VideoExporter.dll";
+		const std::filesystem::path dllPath = CandidateDllPath();
 		if (std::filesystem::is_regular_file(dllPath, ec))
 		{
 			HMODULE mod = LoadLibraryW(dllPath.c_str());
@@ -2182,6 +2349,10 @@ int main()
 {
 	std::cout << "Running VideoExporter unit and real 4K FFmpeg E2E tests...\n";
 	TestConfigNormalizationAndPersistence();
+	TestNativeLiveFrameRange();
+	TestNativeLiveEarlyEnd();
+	TestNativeCameraPushCorrelation();
+	TestNativeLiveAudioAlignment();
 	TestFfmpegProbe();
 	TestReal4kLockstepMp4WithAudioAndFilter();
 	TestReal4kAlphaProResMov();

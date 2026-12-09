@@ -40,6 +40,7 @@ namespace VideoExporter
 		std::string customVideoFilter;
 		std::string extraFfmpegArgs;
 		std::string ffmpegPathOverride;
+		std::string vgmstreamPathOverride;
 		std::string outputDir;
 	};
 
@@ -160,6 +161,7 @@ namespace VideoExporter
 		out += ",\"customVideoFilter\":" + util::JString(cfg.customVideoFilter);
 		out += ",\"extraFfmpegArgs\":" + util::JString(cfg.extraFfmpegArgs);
 		out += ",\"ffmpegPathOverride\":" + util::JString(cfg.ffmpegPathOverride);
+		out += ",\"vgmstreamPathOverride\":" + util::JString(cfg.vgmstreamPathOverride);
 		out += ",\"outputDir\":" + util::JString(cfg.outputDir);
 		out += "}";
 		return out;
@@ -364,6 +366,8 @@ namespace VideoExporter
 		if (has) next.extraFfmpegArgs = std::move(sv);
 		if (!readStr("ffmpegPathOverride", sv, has)) return false;
 		if (has) next.ffmpegPathOverride = std::move(sv);
+		if (!readStr("vgmstreamPathOverride", sv, has)) return false;
+		if (has) next.vgmstreamPathOverride = std::move(sv);
 		if (!readStr("outputDir", sv, has)) return false;
 		if (has)
 		{
@@ -408,6 +412,7 @@ namespace VideoExporter
 		if (const auto* v = root.Find("customVideoFilter"); v && v->IsString()) cfg.customVideoFilter = v->stringValue;
 		if (const auto* v = root.Find("extraFfmpegArgs"); v && v->IsString()) cfg.extraFfmpegArgs = v->stringValue;
 		if (const auto* v = root.Find("ffmpegPathOverride"); v && v->IsString()) cfg.ffmpegPathOverride = v->stringValue;
+		if (const auto* v = root.Find("vgmstreamPathOverride"); v && v->IsString()) cfg.vgmstreamPathOverride = v->stringValue;
 		if (const auto* v = root.Find("outputDir"); v && v->IsString()) cfg.outputDir = v->stringValue;
 
 		NormalizeConfig(cfg, defaultOutputDir);

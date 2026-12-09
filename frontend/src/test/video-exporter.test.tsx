@@ -37,7 +37,7 @@ describe('VideoExporter UI & Store', () => {
 
     const serviceStatus = screen.getByTestId('service-status')
     expect(serviceStatus).toHaveTextContent('ScreenshotManager: 就绪')
-    expect(serviceStatus).toHaveTextContent('GakuMotion 时钟: 2:12.5')
+    expect(serviceStatus).toHaveTextContent('录制时钟: 2:12.5')
     expect(serviceStatus).toHaveTextContent('GakuAudio: concert_hall')
     expect(serviceStatus).toHaveTextContent('FFmpeg: n7.1.1-preview')
     expect(screen.queryByTestId('service-status-table')).not.toBeInTheDocument()
@@ -154,6 +154,64 @@ describe('VideoExporter UI & Store', () => {
       expect(videoExporterStore.getState().status.phase).toBe('completed')
     })
     expect(screen.getByTestId('hud-output-path')).toHaveTextContent('Campus_Mode_1920x1080_60fps.mp4')
+  })
+
+  it.each([
+    'The GakuAudio Live music source service is missing.',
+    'vgmstream could not decode the Live FSB5.',
+    'Could not mux Native Live audio. FFmpeg exited with code 1.',
+  ])('keeps an audio export warning visible on completion (%s)', async (audioWarning) => {
+    await renderConnectedApp()
+    expect(screen.queryByTestId('audio-warning')).not.toBeInTheDocument()
+
+    act(() => {
+      const { config, services, appearance, language, status } = videoExporterStore.getState()
+      mockClient.emit('state.changed', {
+        config: { ...config, muxAudio: true },
+        services,
+        appearance,
+        language,
+        status: { ...status, phase: 'completed', audioWarning, audioOmitted: true },
+      })
+    })
+
+    const warning = screen.getByRole('alert')
+    expect(warning).toHaveTextContent('音频导出警告')
+    expect(warning).toHaveTextContent('仅导出视频。')
+    expect(warning).toHaveTextContent(audioWarning)
+
+    act(() => {
+      const { config, services, appearance, language, status } = videoExporterStore.getState()
+      mockClient.emit('state.changed', {
+        config: { ...config, muxAudio: false },
+        services,
+        appearance,
+        language,
+        status: { ...status, audioWarning: '', audioOmitted: false },
+      })
+    })
+
+    expect(screen.queryByTestId('audio-warning')).not.toBeInTheDocument()
+  })
+
+  it('reports dry BGM without saying the export is video-only', async () => {
+    await renderConnectedApp()
+
+    const audioWarning = 'Could not bake Native Live audio effects. Using dry BGM.'
+    act(() => {
+      const { config, services, appearance, language, status } = videoExporterStore.getState()
+      mockClient.emit('state.changed', {
+        config,
+        services,
+        appearance,
+        language,
+        status: { ...status, phase: 'completed', audioWarning, audioOmitted: false },
+      })
+    })
+
+    const warning = screen.getByTestId('audio-warning')
+    expect(warning).toHaveTextContent(audioWarning)
+    expect(warning).not.toHaveTextContent('仅导出视频。')
   })
 
   it('invokes ffmpeg.browse, ffmpeg.probe, folder.open and syncs host theme', async () => {
