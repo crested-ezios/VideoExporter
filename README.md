@@ -18,7 +18,7 @@ GakuLoader 原生 4K 锁步视频录制与 FFmpeg 后期合成插件（`videoexp
     - **绿幕 Alpha 透明通道视频**：`prores_ks`（`-profile:v 4444 -pix_fmt yuva444p10le`，输出 `.mov`）与 `libvpx-vp9`（`-pix_fmt yuva420p`，输出 `.webm`）。
   - **Stage B（后期处理与音频混流）**：
     - 支持调用 `gakuaudio.core/v1::renderOfflineWav` 烘焙 `GakuAudio` 舞台空间 DSP 音效与时间轴偏移，或由 FFmpeg 过滤器（`atempo` / `adelay` / `volume` / `apad`）直接混流。
-    - 游戏内 Live 开启音频混流时，通过 GakuAudio 的 `gakuaudio.live-music-source/v1` 读取当前绑定的 BGM，并按首个已渲染画面的原生时间轴位置对齐。压缩音源使用 `vgmstream-cli.exe` 解码，可配置 `vgmstreamPathOverride` 为可执行文件或其目录，留空则从 `PATH` 查找。音源缺失、解码失败或混流失败时会尝试保留纯视频，并在面板显示音频警告。关闭音频混流可直接导出纯视频。
+    - 游戏内 Live 开启音频混流时，通过 GakuAudio 的 `gakuaudio.live-music-source/v1` 读取当前绑定的 BGM，并按首个已渲染画面的原生时间轴位置对齐。此服务需使用包含 GakuAudio #1 的构建。压缩音源使用 `vgmstream-cli.exe` 解码，可配置 `vgmstreamPathOverride` 为可执行文件或其目录，留空则从 `PATH` 查找。音源或服务缺失、解码失败或混流失败时会尝试保留纯视频，并在面板显示音频警告。关闭音频混流可直接导出纯视频。[GakuAudio 合入提交](https://github.com/crested-ezios/GakuAudio/commit/d17a71f16cef123d40fac8e7318a417ee2ec2083)
     - 支持无滤镜时无损流拷贝（`-c:v copy`）+ 音频编码（MP4 `aac 320k` / MOV `pcm_s16le` / WebM `libopus`），或应用 `sharpen` (`unsharp`)、`vivid` (`eq`)、`motion_smooth` (`tblend`)、自定义 `-vf` 滤镜与额外 FFmpeg 参数后原子重命名落地。
 - **独立 WebView2 管理面板（`videoexporter.web-panel/v1`）与热键**
   - 前端工程位于 `frontend/`，构建产物部署于 `<dllDir>\VideoExporter.UI`（虚拟主机 `videoexporter.invalid`）。
