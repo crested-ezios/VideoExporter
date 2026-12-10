@@ -11,6 +11,12 @@
     "zh-Hant": "面向 GakuLoader 的 4K 鎖步影片錄製與 FFmpeg 後期合成外掛。",
     "ja": "GakuLoader 向けの 4K ロックステップ録画および FFmpeg 合成プラグイン。"
   },
+  "localizedReadmes": {
+    "zh-CN": "README.md",
+    "en": "README.en.md",
+    "ja": "README.ja.md",
+    "default": "README.md"
+  },
   "authors": [
     "crested-ezios"
   ],

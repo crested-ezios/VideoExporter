@@ -1,4 +1,6 @@
-﻿# VideoExporter
+**简体中文** | [English](README.en.md) | [日本語](README.ja.md)
+
+# VideoExporter
 
 GakuLoader 原生 4K 锁步视频录制与 FFmpeg 后期合成插件（`videoexporter`），通过组合 `ScreenshotManager`（`screenshotmanager.capture/v1`）、`GakuMotion`（`gakumotion.clock/v1`）、`GakuAudio`（`gakuaudio.core/v1`）与独立 `ffmpeg.exe` 管线，实现零丢帧锁步高清录像、绿幕透明通道导出与音频/滤镜后期合成。
 
